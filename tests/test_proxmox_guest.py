@@ -41,12 +41,14 @@ class AllowlistTests(unittest.TestCase):
         for endpoint in g.ENDPOINTS.values():
             args = p.pvesh_args("GET", "/api2/json/nodes/hv-2/qemu/118/agent/" + endpoint)
             self.assertEqual(args[:3], ["pvesh", "get", "/nodes/hv-2/qemu/118/agent/" + endpoint])
-        for endpoint in ("file-read", "file-read?file=/etc/shadow", "exec", "exec-status?pid=1", "get-users",
+        for endpoint in ("file-read", "file-read?file=/etc/shadow", "exec", "exec-status", "exec-status?pid=1&x=2", "get-users",
                          "file-write", "set-user-password", "fsfreeze-freeze", "shutdown", "suspend-disk",
                          "network-get-interfaces/../exec", "info?x=1"):
             for method in ("GET", "POST"):
                 with self.subTest(endpoint=endpoint, method=method), self.assertRaises(ValueError):
                     p.pvesh_args(method, "/api2/json/nodes/hv-2/qemu/118/agent/" + endpoint)
+        # A2 allows only the status poll of a profile started through qga_exec_args, never via info.
+        self.assertNotIn("exec-status", g.ENDPOINTS.values())
         with self.assertRaises(ValueError):  # no LXC agent, no path tricks
             p.pvesh_args("GET", "/api2/json/nodes/hv-2/lxc/307/agent/info")
 

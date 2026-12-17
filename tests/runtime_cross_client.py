@@ -83,6 +83,23 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaises(Exception):
                             await client.call_tool("proxmox_guest_info", bad)
 
+    async def test_proxmox_guest_check_is_policy_gated_for_every_client(self):
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "proxmox_guest_check")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "profile", "unit", "lines"})
+                    result = (await client.call_tool("proxmox_guest_check", {"cluster_slot": "1", "vmid": 118, "profile": "failed_units"})).structured_content
+                    self.assertEqual(result["status"], "policy_disabled")  # default: off, nothing sent
+                    self.assertNotIn("approval_url", result)
+                    for bad in ({"cluster_slot": "1", "vmid": 118, "profile": "exec"},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "service_status", "unit": "x;id"},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "journal_tail", "unit": "a.service", "lines": 500},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "failed_units", "argv": ["sh"]}):
+                        with self.assertRaises(Exception):
+                            await client.call_tool("proxmox_guest_check", bad)
+
     async def test_text_only_clients_get_web_review_and_no_capability(self):
         for name, family in (("codex-mcp-client", "codex"), ("claude-code", "claude-code"), (None, "unknown")):
             for mode in ("legacy", "2026-07-28"):

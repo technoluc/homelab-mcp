@@ -90,7 +90,31 @@ SSH_GET=(re.compile(r"/api2/json/cluster/status\Z"),re.compile(r"/api2/json/clus
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/(?:config(?:\?current=1)?|status/current)\Z"),
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/tasks/UPID%3A[A-Za-z0-9%._@!-]{1,240}/status\Z"),
          # QEMU guest agent: fixed read-only endpoints only (no file-read, exec or user list).
-         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/(?:info|get-osinfo|get-host-name|network-get-interfaces|get-fsinfo|get-time|get-timezone|get-vcpus)\Z"))
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/(?:info|get-osinfo|get-host-name|network-get-interfaces|get-fsinfo|get-time|get-timezone|get-vcpus)\Z"),
+         # Status of a fixed diagnostic profile started by qga_exec_args (read-only poll).
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/exec-status\?pid=[0-9]{1,9}\Z"))
+# QEMU guest agent exec: only these exact read-only argv shapes (NUL-joined), composed by
+# proxmox_guest. No shell, no options or paths from callers; scalars are pre-validated there.
+_UNIT=r"[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.(?:service|socket|timer)"
+QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
+    r"systemctl --failed --no-legend --plain --no-pager",
+    r"systemctl show "+_UNIT+r" -p ActiveState,SubState,Result,ExecMainStatus,NRestarts --no-pager",
+    r"systemctl is-active "+_UNIT,
+    r"ss -Hltnu",
+    r"cat /proc/loadavg /proc/meminfo",
+    r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager"))
+_NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
+
+def qga_exec_args(node,vmid,argv):
+    """pvesh call that starts one allowlisted guest-agent command; anything else is refused."""
+    if not isinstance(node,str) or not _NODE.match(node) or type(vmid) is not int or not 100<=vmid<=999999999:
+        raise ValueError("unsupported_exec_target")
+    if not isinstance(argv,list) or not argv or not all(isinstance(a,str) and a and "\x00" not in a for a in argv) \
+            or not any(r.match("\x00".join(argv)) for r in QGA_EXEC):
+        raise ValueError("unsupported_exec_profile")
+    args=["pvesh","create","/nodes/"+node+"/qemu/"+str(vmid)+"/agent/exec"]
+    for a in argv: args+=["--command",a]
+    return args+["--output-format","json"]
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
 
@@ -101,14 +125,18 @@ def pvesh_args(method,path):
     elif method=="POST" and SSH_POST.fullmatch(path): verb="create"
     else: raise ValueError("unsupported_read_path")
     route,_,query=path[len("/api2/json"):].partition("?")
-    extra=QUERY[query] if query else []
+    pid=re.fullmatch(r"pid=([0-9]{1,9})",query)
+    extra=["--pid",pid.group(1)] if pid and route.endswith("/agent/exec-status") else QUERY[query] if query else []
     return ["pvesh",verb,unquote(route),*extra,"--output-format","json"]
 
 @performance_ops.measured('api','proxmox_ssh')
 def ssh_request(c,method,path):
     """Same result shape as the API transport, over root SSH and pvesh on a cluster node."""
+    return pvesh(c,pvesh_args(method,path))
+
+def pvesh(c,args):
+    """Run one already allowlisted pvesh argv on the configured node (failover to the others)."""
     import core
-    args=pvesh_args(method,path)
     last={"status":"failed","reason":"ssh_unreachable"}
     for node in [c["node"]]+[n for n in c.get("nodes",[]) if n!=c["node"]]:
         r=core.run(node,args,timeout=30)

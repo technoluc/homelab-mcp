@@ -52,6 +52,13 @@ complete, commented example.
 | `topology.origins` | Hosts that probe routes to the Proxmox nodes. |
 | `diagnostics.cidrs` / `dns_suffixes` | Default diagnostic target policy. Only private, loopback or CGNAT IPv4 ranges. |
 
+Guest-agent diagnostics (`proxmox_guest_check`) are governed by one central
+environment policy, not per guest: `HOMELAB_QGA_PROFILES` lists the enabled
+profiles (empty, the default, disables them; an unknown entry disables all).
+The guest agent runs commands as root inside the guest, so enabling a profile
+is an owner trust decision. `proxmox_guest_info` needs no policy: it uses only
+fixed read endpoints of the agent.
+
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
 names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,
 non-absolute or traversing paths, public diagnostic ranges and unsupported

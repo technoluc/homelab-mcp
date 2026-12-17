@@ -69,6 +69,7 @@ TEXT_CHANGES_ALLOWED = {
 # A new tool, prompt or resource without an entry fails, so nothing is added silently.
 ADDITIONS_ALLOWED = {
     "tool:proxmox_guest_info": "v0.14 A1: read-only QEMU guest agent info on fixed GET endpoints (no exec/file-read)",
+    "tool:proxmox_guest_check": "v0.14 A2: fixed read-only guest-agent profiles behind one central policy, default off",
 }
 
 

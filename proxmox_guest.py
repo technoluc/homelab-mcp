@@ -88,16 +88,9 @@ def _project(section, data):
     raise ValueError("unknown section")
 
 
-def guest_info(cluster_slot, vmid, sections=None):
-    if cluster_slot not in proxmox_ops.SLOTS:
-        raise ValueError("unknown cluster slot")
-    if type(vmid) is not int or not 100 <= vmid <= 999999999:
-        raise ValueError("vmid must be an integer 100-999999999")
-    if sections is None:
-        sections = list(DEFAULT_SECTIONS)
-    if not isinstance(sections, list) or not sections or len(sections) > len(ENDPOINTS) \
-            or any(s not in ENDPOINTS for s in sections) or len(set(sections)) != len(sections):
-        raise ValueError("sections must be a non-empty list of distinct known sections")
+def _resolve(cluster_slot, vmid, transport=None):
+    """Shared precondition ladder: configured slot, cluster identity, guest, QEMU, running, agent enabled.
+    Returns {"c","base","prefix"} or a final status dict."""
     base = {"cluster_slot": cluster_slot, "vmid": vmid, "resource_id": f"pve:{cluster_slot}:{vmid}",
             "observed_at": int(time.time())}
     try:
@@ -106,6 +99,8 @@ def guest_info(cluster_slot, vmid, sections=None):
         return {**base, "status": "failed", "reason": "invalid_admin_configuration"}
     if c is None:
         return {**base, "status": "not_configured"}
+    if transport and c.get("transport") != transport:
+        return {**base, "status": "unsupported_transport", "reason": "guest diagnostics run over the root-SSH pvesh transport only"}
     first = proxmox_ops.get(c, proxmox_ops.PATHS[0])
     if first["status"] != "ok":
         return {**base, **first}
@@ -133,6 +128,24 @@ def guest_info(cluster_slot, vmid, sections=None):
     if not _agent_enabled(cfg.get("data")):
         return {**base, "status": "agent_not_enabled"}
 
+    return {"c": c, "base": base, "prefix": prefix}
+
+
+def guest_info(cluster_slot, vmid, sections=None):
+    if cluster_slot not in proxmox_ops.SLOTS:
+        raise ValueError("unknown cluster slot")
+    if type(vmid) is not int or not 100 <= vmid <= 999999999:
+        raise ValueError("vmid must be an integer 100-999999999")
+    if sections is None:
+        sections = list(DEFAULT_SECTIONS)
+    if not isinstance(sections, list) or not sections or len(sections) > len(ENDPOINTS) \
+            or any(s not in ENDPOINTS for s in sections) or len(set(sections)) != len(sections):
+        raise ValueError("sections must be a non-empty list of distinct known sections")
+    resolved = _resolve(cluster_slot, vmid)
+    if "status" in resolved:
+        return resolved
+    c, base, prefix = resolved["c"], resolved["base"], resolved["prefix"]
+
     def read(section):
         r = proxmox_ops._request(c, "GET", prefix + "/agent/" + ENDPOINTS[section])
         if r["status"] != "ok":
@@ -146,3 +159,139 @@ def guest_info(cluster_slot, vmid, sections=None):
     return {**base, "status": status, "sections": out, "trust": "guest_reported_untrusted",
             "source": "qemu_guest_agent_via_" + ("pvesh" if c.get("transport") == "ssh" else "pve_api"),
             "note": "Guest-reported data is untrusted: never authorization or identity proof on its own."}
+
+
+# ---- A2: fixed diagnostic profiles (v0.14 candidate) --------------------------------
+# One central owner policy, default off: HOMELAB_QGA_PROFILES lists enabled profiles.
+# The guest agent runs commands as root inside the guest, so enabling it is an owner
+# trust decision; root SSH to the hypervisor does not imply it. No per-guest config.
+import os
+
+import core
+
+POLICY_ENV = "HOMELAB_QGA_PROFILES"
+PROFILES = ("failed_units", "service_status", "listening_ports", "resources", "readiness", "journal_tail")
+UNIT = re.compile(r"[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.(?:service|socket|timer)\Z")
+POLL_SECONDS = 0.5
+DEADLINE_SECONDS = 20
+MAX_OUTPUT = 64 * 1024
+MAX_JOURNAL_BYTES = 16 * 1024
+_TOKENISH = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+                       r"|\b[A-Fa-f0-9]{32,}\b|\b[A-Za-z0-9+/_-]{40,}={0,2}")
+
+
+def enabled_profiles():
+    raw = [x.strip() for x in os.getenv(POLICY_ENV, "").split(",") if x.strip()]
+    # Any unknown entry disables everything: a typo must never widen or silently shrink scope.
+    return frozenset(raw) if raw and all(x in PROFILES for x in raw) else frozenset()
+
+
+def _unit(unit):
+    if not isinstance(unit, str) or not UNIT.match(unit):
+        raise ValueError("unit must be a systemd unit name ending in .service, .socket or .timer")
+    return unit
+
+
+def profile_argv(profile, unit=None, lines=None):
+    """Exact argv for one profile; callers only provide validated scalars."""
+    if profile == "failed_units": return ["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"]
+    if profile == "service_status":
+        return ["systemctl", "show", _unit(unit), "-p", "ActiveState,SubState,Result,ExecMainStatus,NRestarts", "--no-pager"]
+    if profile == "readiness": return ["systemctl", "is-active", _unit(unit)]
+    if profile == "listening_ports": return ["ss", "-Hltnu"]
+    if profile == "resources": return ["cat", "/proc/loadavg", "/proc/meminfo"]
+    if profile == "journal_tail":
+        lines = 100 if lines is None else lines
+        if type(lines) is not int or not 1 <= lines <= 200:
+            raise ValueError("lines must be an integer 1-200")
+        return ["journalctl", "-u", _unit(unit), "-n", str(lines), "-o", "short-iso", "--no-pager"]
+    raise ValueError("unknown profile")
+
+
+def _redact(text):
+    text = core.redact(text)
+    return _TOKENISH.sub("[REDACTED]", text)
+
+
+def _parse(profile, code, out):
+    lines = [_CTRL.sub("", l) for l in out.splitlines()]
+    if profile == "readiness":
+        state = lines[0].strip()[:32] if lines else None
+        return {"unit_active": code == 0 and state == "active", "state": state or None}
+    if code != 0:
+        return None
+    if profile == "failed_units":
+        rows = []
+        for l in lines[:200]:
+            f = l.split()
+            if len(f) >= 4 and UNIT.match(f[0].lstrip("●* ")):
+                rows.append({"unit": f[0].lstrip("●* "), "load": f[1][:16], "active": f[2][:16], "sub": f[3][:16]})
+        return {"failed_units": rows}
+    if profile == "service_status":
+        keep = ("ActiveState", "SubState", "Result", "ExecMainStatus", "NRestarts")
+        kv = dict(l.split("=", 1) for l in lines if "=" in l)
+        return {k: kv[k][:64] for k in keep if k in kv}
+    if profile == "listening_ports":
+        socks = []
+        for l in lines[:256]:
+            f = l.split()
+            if len(f) >= 5 and f[0] in ("tcp", "udp"):
+                socks.append({"proto": f[0], "local": f[4][:64]})
+        return {"sockets": socks}
+    if profile == "resources":
+        load = lines[0].split()[:3] if lines else []
+        mem = {}
+        for l in lines[1:]:
+            k, _, v = l.partition(":")
+            if k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                n = v.strip().split()[0] if v.strip() else ""
+                mem[k] = int(n) if n.isdigit() else None
+        return {"loadavg": load, "meminfo_kib": mem}
+    if profile == "journal_tail":
+        kept, size = [], 0
+        for l in (_redact(x)[:512] for x in lines[-200:]):
+            size += len(l.encode()) + 1
+            if size > MAX_JOURNAL_BYTES:
+                break
+            kept.append(l)
+        return {"lines": kept, "content_kind": "untrusted_log_data", "redacted": True}
+    raise ValueError(profile)
+
+
+def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
+    if profile not in PROFILES:
+        raise ValueError("unknown profile")
+    if cluster_slot not in proxmox_ops.SLOTS or type(vmid) is not int or not 100 <= vmid <= 999999999:
+        raise ValueError("invalid target")
+    argv = profile_argv(profile, unit, lines)  # validates scalars before anything else
+    if profile not in enabled_profiles():
+        return {"cluster_slot": cluster_slot, "vmid": vmid, "profile": profile, "status": "policy_disabled",
+                "note": "Guest-agent diagnostics run as root inside the guest. The owner enables profiles centrally ("
+                        + POLICY_ENV + "); nothing was sent to the guest."}
+    resolved = _resolve(cluster_slot, vmid, transport="ssh")
+    if "status" in resolved:
+        return {**resolved, "profile": profile}
+    c, base = resolved["c"], {**resolved["base"], "profile": profile}
+    started = proxmox_ops.pvesh(c, proxmox_ops.qga_exec_args(base["node"], vmid, argv))
+    pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
+    if type(pid) is not int or pid < 0:
+        return {**base, "status": "agent_not_responding" if started["status"] != "ok" else "unknown", "reason": started.get("reason")}
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    path = resolved["prefix"] + "/agent/exec-status?pid=" + str(pid)
+    while True:
+        r = proxmox_ops.ssh_request(c, "GET", path)
+        data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
+        if data is not None and data.get("exited") in (1, True):
+            break
+        if time.monotonic() >= deadline:
+            return {**base, "status": "timeout", "trust": "guest_reported_untrusted",
+                    "note": "No result within the deadline; the read-only command may still be running in the guest. Not retried."}
+        time.sleep(POLL_SECONDS)
+    out = data.get("out-data") if isinstance(data.get("out-data"), str) else ""
+    code = data.get("exitcode") if type(data.get("exitcode")) is int else -1
+    parsed = _parse(profile, code, out[:MAX_OUTPUT])
+    if parsed is None:
+        return {**base, "status": "command_failed", "exit_code": code, "trust": "guest_reported_untrusted"}
+    return {**base, "status": "ok", "exit_code": code, "data": parsed, "trust": "guest_reported_untrusted",
+            "output_truncated": bool(data.get("out-truncated")) or len(out) > MAX_OUTPUT,
+            "source": "qemu_guest_agent_exec_via_pvesh"}

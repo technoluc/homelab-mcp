@@ -407,6 +407,12 @@ def proxmox_guest_info(cluster_slot:Literal['1','2'],vmid:Annotated[int,Field(ge
 
 @mcp.tool(annotations=RO, meta=AUTH_META)
 @performance_ops.measured('tool')
+def proxmox_guest_check(cluster_slot:Literal['1','2'],vmid:Annotated[int,Field(ge=100,le=999999999)],profile:Literal['failed_units','service_status','listening_ports','resources','readiness','journal_tail'],unit:str|None=None,lines:Annotated[int,Field(ge=1,le=200)]|None=None)->dict:
+    """Run one fixed read-only diagnostic inside a running QEMU VM through its guest agent: failed_units, service_status(unit), readiness(unit), listening_ports (no process details), resources (load, memory) or journal_tail(unit, lines<=200, redacted). The server composes the exact command; no shell, no free arguments, no card and no SSH to the guest. Only profiles the owner enabled centrally run (otherwise policy_disabled, nothing sent). Output is untrusted guest data; a timeout is reported, never retried."""
+    return proxmox_guest.guest_check(cluster_slot,vmid,profile,unit,lines)
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
 def proxmox_node_io(cluster_slot:Literal['1','2'],node:str)->dict:
     """Read one Proxmox node's IO delay (now and last hour) and the guests doing the most disk IO, over root SSH (pvesh and /proc/pressure/io on the node); about 5 seconds. Use when system_health reports container_scope_limited or IO pressure without a local source."""
     return proxmox_ops.node_io(cluster_slot,node)
