@@ -295,9 +295,13 @@ def qnap_igir_read(path:str,block:int=0,blocks:int=4,tail:bool=False)->dict:
 @performance_ops.measured('tool')
 def server_status(host:str)->dict:
     """Read uptime, CPU load, memory and disk utilization, plus the host clock (UTC epoch, local offset/zone and estimated skew against this server). uptime prints host-local time, so compare hosts by clock.utc, not by the uptime text."""
-    result={k:run(host,v) for k,v in {'uptime':['uptime'],'memory':['free','-h'],'disk':['df','-h','-x','tmpfs','-x','devtmpfs']}.items()}
-    result['clock']=diagnostics.host_clock(host)
-    return result
+    reads={k:(lambda v=v:run(host,v)) for k,v in {'uptime':['uptime'],'memory':['free','-h'],'disk':['df','-h','-x','tmpfs','-x','devtmpfs']}.items()}
+    reads['clock']=lambda:diagnostics.host_clock(host)
+    if host not in HOSTS:
+        # Unknown hosts, NAS and Proxmox nodes keep the exact sequential path (same error, same audit rows).
+        return {k:f() for k,f in reads.items()}
+    # Managed host: four independent read-only SSH reads (v0.15 E2), bounded parallel, same keys/order/values.
+    return diagnostics.read_parallel(reads,max_workers=4)
 
 @mcp.tool(annotations=RO, meta=AUTH_META)
 @performance_ops.measured('tool')
