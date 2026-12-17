@@ -6,6 +6,9 @@
 2. Bump `plugin.json` and `CHANGELOG.md`, then tag the commit on `main` as `vX.Y.Z`.
 3. The `release` workflow waits for approval in the protected `release` environment, checks that the tag is on `main`, runs the privacy check and publishes `ghcr.io/<owner>/homelab-mcp:vX.Y.Z` for amd64 and arm64.
 4. Deployments pin the published digest (`image: ghcr.io/<owner>/homelab-mcp@sha256:…`), never a tag.
+5. Before changing the pinned digest, validate the deployment's own configuration with the new image, without network:
+   `docker run --rm --network none --mount type=bind,source=$PWD/homelab.yaml,target=/config/homelab.yaml,readonly --entrypoint python ghcr.io/<owner>/homelab-mcp@sha256:… homelab_config.py validate /config/homelab.yaml`
+6. After the deployment, `auth_check.identity.software_commit` must equal the tagged commit and `config_commit` the deployed configuration commit; the container healthcheck reads only `/healthz`.
 
 ## Repository settings (apply once, as an administrator)
 
@@ -51,6 +54,7 @@ Also enable secret scanning and push protection under Settings → Code security
 ```sh
 python3 -m unittest discover -s tests          # with HOMELAB_CONFIG=tests/fixtures/homelab.json
 python3 scripts/privacy_check.py .              # add --denylist <file outside the repo> for your installation
+python3 tests/behavior_contract.py check tests/fixtures/behavior_contract_v0.13.0.json  # CI runs it inside the image (runtime security step)
 gitleaks git . --redact --log-opts="--all"
 docker build --target default-runtime -t homelab-mcp:local .
 ```
