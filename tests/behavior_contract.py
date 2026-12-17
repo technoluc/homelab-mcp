@@ -48,20 +48,26 @@ TEXT_CHANGES_ALLOWED = {
         "R2.5: describe the fresh scan; drop the phantom host parameter; name the cached read",
         "1c433202a56ec5350b7a31ea955cecf6809fcfcb889ac66e71362edc32b2714d"),
     "prompt:homelab_status": (
-        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
-        "722198be02c4ee259cd4c58df46f07afd78c02efc3a306eeb0e33f980c6e479c"),
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (report_default ends the turn, job_wait only when instructed, no channel = pending)",
+        "1bba28e9b3d1fa8edbdb51351b85f5677c8800101647bdd0eb8a96d36b853ddd"),
     "prompt:homelab_diagnose": (
-        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
-        "e7eab22142a5787f02582e247277e3dfeb276035f3a980d2d248bf448938f141"),
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (report_default ends the turn, job_wait only when instructed, no channel = pending)",
+        "dcdbd6d04b8ef390547560b31a30c6b96971ab61347846537408f916b66ff07f"),
     "prompt:homelab_follow_job": (
-        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
-        "ddfa30d4b868fb1b26de84a9eb606dc1b2e79844b1b7799386af44e0c7dd6b48"),
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (report_default ends the turn, job_wait only when instructed, no channel = pending)",
+        "762c159669378ed2b3bf768f52371239563fb05b2c8124ff915f6510fa0e5dce"),
     "prompt:homelab_upload": (
-        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
-        "d2f628b3deb10d74d5c3cdbdb2fba5d4a7c12307e178c5ff449c03acf7deac4f"),
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (report_default ends the turn, job_wait only when instructed, no channel = pending)",
+        "9cbd6874b28671fcd59d197cee9528ffadf7cab98082381dc7b33cefa7f6aef8"),
     "prompt:homelab_updates": (
-        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn); R2.5: read cached CUP results unless a fresh scan is asked",
-        "9ff647bdf5573bb1c0eb64c1ac2d78cafd421499a7e292bc6c8aa6f9dae83d39"),
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn); R2.5: read cached CUP results unless a fresh scan is asked; old scans reported as unknown",
+        "33677cbbaca27d18f9c8d5fe51a4d78fa7ddd23a180ca7f196b1aa7b417ce9e6"),
+}
+
+
+# Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>" -> reason.
+# A new tool, prompt or resource without an entry fails, so nothing is added silently.
+ADDITIONS_ALLOWED = {
 }
 
 
@@ -221,6 +227,9 @@ def compare(golden, current):
     gdefs, cdefs = golden["tool_definitions"], current["tool_definitions"]
     for name in sorted(set(gdefs) - set(cdefs)):
         problems.append(f"tool removed: {name}")
+    for name in sorted(set(cdefs) - set(gdefs)):
+        if f"tool:{name}" not in ADDITIONS_ALLOWED:
+            problems.append(f"tool added without ADDITIONS_ALLOWED entry: {name}")
     for name in sorted(set(gdefs) & set(cdefs)):
         g, c = gdefs[name], cdefs[name]
         for field in ("title", "inputSchema", "outputSchema", "annotations", "meta"):
@@ -259,8 +268,12 @@ def compare(golden, current):
                     problems.append(f"{key}: approval routing changed")
                 if not text_ok:
                     problems.append(f"{key}: approval instruction text changed")
-            elif set(g[field]) - set(c[field]):
-                problems.append(f"{key}: {field} removed: {sorted(set(g[field]) - set(c[field]))}")
+            else:
+                if set(g[field]) - set(c[field]):
+                    problems.append(f"{key}: {field} removed: {sorted(set(g[field]) - set(c[field]))}")
+                for uri in sorted(set(c[field]) - set(g[field])):
+                    if f"resource:{uri}" not in ADDITIONS_ALLOWED:
+                        problems.append(f"{key}: {field} added without ADDITIONS_ALLOWED entry: {uri}")
         if g["auth_check"]["client_profile"] != c["auth_check"]["client_profile"]:
             problems.append(f"{key}: client profile changed")
         if not _shape_contains(c["auth_check"]["shape"], g["auth_check"]["shape"]):
@@ -268,6 +281,9 @@ def compare(golden, current):
         gt, ct = g["auth_check"]["tool_catalog"], c["auth_check"]["tool_catalog"]
         if gt["app_only_count"] != ct["app_only_count"] or gt["schema_markers"] != ct["schema_markers"]:
             problems.append(f"{key}: auth_check tool catalog markers changed")
+        for name in sorted(set(c["prompts"]) - set(g["prompts"])):
+            if f"prompt:{name}" not in ADDITIONS_ALLOWED:
+                problems.append(f"{key}: prompt added without ADDITIONS_ALLOWED entry: {name}")
         for name, prompt in g["prompts"].items():
             cp = c["prompts"].get(name)
             if cp is None:
@@ -285,9 +301,9 @@ def _shape_contains(current, golden):
     if isinstance(golden, dict):
         return isinstance(current, dict) and all(k in current and _shape_contains(current[k], v) for k, v in golden.items())
     if isinstance(golden, list):
-        return isinstance(current, list) and (not golden or not current or _shape_contains(current[0], golden[0]))
-    # None-typed golden values may later carry a concrete value (e.g. build identity).
-    return golden == "NoneType" or current == golden
+        return isinstance(current, list) and (not golden or (bool(current) and _shape_contains(current[0], golden[0])))
+    # A None-typed golden value (e.g. an unset build id) may become a string, nothing else.
+    return current == golden or (golden == "NoneType" and current == "str")
 
 
 def main(argv):

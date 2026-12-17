@@ -1,7 +1,7 @@
 # Updates and deployments
 
 ## CUP
-Call cup_list_updates directly; it refreshes synchronously before reading, no extra approval or SSH. Never substitute cached scan on failure. CUP authoritative for update availability and scan host; local maps to the configured Cup control host, unknown agents remain unknown. in_use does not prove running. Report timestamp, errors and availability separately from runtime.
+For a review read the cached CUP results (infra_inventory section cup_updates, with their scan time); cup_list_updates is the fresh scan: it refreshes synchronously before reading, no extra approval or SSH; run it when the owner asks or right before an update decision. If that fresh scan fails, never present cached results as fresh. CUP authoritative for update availability and scan host; local maps to the configured Cup control host, unknown agents remain unknown. in_use does not prove running. Report timestamp, errors and availability separately from runtime.
 
 ## Compose update
 1. Resolve exact stack and host with coolify_list_services, then coolify_service_status; correlate exact host/image with CUP. Ambiguous targets block preparation.

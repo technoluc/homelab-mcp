@@ -68,6 +68,17 @@ class CupSemanticsTests(unittest.TestCase):
         self.assertIn("infra_inventory(section='cup_updates')", doc)
         self.assertIn("return cup_ops.list_updates()", server)  # behaviour unchanged
 
+    def test_skill_deployments_reference_matches_cached_read_first(self):
+        ref = read("skills/homelab-mcp/references/deployments.md")
+        self.assertNotIn("Call cup_list_updates directly", ref)
+        self.assertNotIn("Never substitute cached scan", ref)
+        self.assertIn("For a review read the cached CUP results (infra_inventory section cup_updates", ref)
+
+    def test_upload_prompt_has_one_follow_up_path(self):
+        text = rendered_prompts()["homelab_upload"]("node-a", "~/notes.txt")
+        self.assertNotIn("with job_wait", text.split("Rules:")[0])
+        self.assertIn("per its approval instruction", text)
+
     def test_updates_prompt_reads_cached_results_unless_a_scan_is_requested(self):
         text = rendered_prompts()["homelab_updates"]()
         self.assertIn("infra_inventory with section cup_updates", text)
