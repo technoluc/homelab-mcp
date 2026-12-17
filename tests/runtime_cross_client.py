@@ -80,6 +80,13 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(managed["memory"], {"host": "node-a", "argv": ["free", "-h"], "exit_code": 0})
         self.assertEqual(managed["clock"], {"utc": 1, "host": "node-a"})
         self.assertEqual(list(sequential), list(managed))
+        # Real NAS path (host_clock not patched) still fails as before, after the same three reads.
+        run, state = self._concurrency_probe(lambda host, argv: {"host": host, "argv": argv, "exit_code": 0})
+        with patch.object(self.server, "run", side_effect=run):
+            async with self.client("claude-code") as client:
+                with self.assertRaises(Exception):
+                    await client.call_tool("server_status", {"host": "qnap"})
+        self.assertEqual(state["peak"], 1)
 
         uuid = "abcdefghijklmnopqrstuvwx"
         svc, state = self._concurrency_probe(lambda u: {"uuid": u})
