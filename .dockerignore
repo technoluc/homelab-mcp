@@ -44,6 +44,7 @@
 !inventory_secrets.py
 !mobile_review.py
 !tests/
+tests/*
 !tests/runtime_web_review.py
 !file_ops.py
 !upload_store.py
@@ -127,3 +128,7 @@ frontend/sdk-probe/native-center/*
 !frontend/sdk-probe/native-center/styles.css
 !frontend/sdk-probe/native-center/model.mjs
 !frontend/sdk-probe/native-center/model.test.mjs
+
+# Never send local bytecode (it can carry synthetic test secrets without their allow markers).
+**/__pycache__
+**/*.pyc
