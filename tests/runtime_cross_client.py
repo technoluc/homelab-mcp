@@ -68,6 +68,21 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(identity["config_commit"], expected_config)
                 self.assertIn("build", result)  # unchanged field, kept for existing readers
 
+    async def test_proxmox_guest_info_is_read_only_for_every_client(self):
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "proxmox_guest_info")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "sections"})
+                    self.assertNotIn("exec", str(tool.inputSchema))
+                    result = (await client.call_tool("proxmox_guest_info", {"cluster_slot": "1", "vmid": 118})).structured_content
+                    self.assertEqual(result["status"], "not_configured")  # no Proxmox slot in this environment
+                    for bad in ({"cluster_slot": "1", "vmid": 118, "sections": ["file-read"]},
+                                {"cluster_slot": "1", "vmid": 5}, {"cluster_slot": "1", "vmid": 118, "node": "hv-2"}):
+                        with self.assertRaises(Exception):
+                            await client.call_tool("proxmox_guest_info", bad)
+
     async def test_text_only_clients_get_web_review_and_no_capability(self):
         for name, family in (("codex-mcp-client", "codex"), ("claude-code", "claude-code"), (None, "unknown")):
             for mode in ("legacy", "2026-07-28"):

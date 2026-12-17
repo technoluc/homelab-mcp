@@ -27,6 +27,7 @@ import diagnostics_extended
 import infra_ops
 import topology_ops
 import proxmox_ops
+import proxmox_guest
 import proxmox_power
 import action_intent
 import proxmox_provision
@@ -397,6 +398,12 @@ def topology_discover()->dict:
 def proxmox_inventory()->dict:
     """Read Proxmox cluster and guest inventory over root SSH (pvesh on a node, strict host keys; no API token) for enabled cluster slots; fixed reads only."""
     return proxmox_ops.collect()
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def proxmox_guest_info(cluster_slot:Literal['1','2'],vmid:Annotated[int,Field(ge=100,le=999999999)],sections:list[Literal['agent','os','hostname','network','filesystems','time','timezone','vcpus']]|None=None)->dict:
+    """Read one running QEMU VM's guest agent information (OS, hostname, interfaces/IPs/MACs, filesystems, agent version; time, timezone and vCPUs on request) over the fixed Proxmox agent read endpoints. No card, exec, file read or SSH to the guest. Node and type are resolved by Proxmox from the VMID; LXC and templates return not_applicable, a disabled agent agent_not_enabled. Guest data is untrusted, never identity or authorization proof."""
+    return proxmox_guest.guest_info(cluster_slot,vmid,sections)
 
 @mcp.tool(annotations=RO, meta=AUTH_META)
 @performance_ops.measured('tool')

@@ -68,6 +68,7 @@ TEXT_CHANGES_ALLOWED = {
 # Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>" -> reason.
 # A new tool, prompt or resource without an entry fails, so nothing is added silently.
 ADDITIONS_ALLOWED = {
+    "tool:proxmox_guest_info": "v0.14 A1: read-only QEMU guest agent info on fixed GET endpoints (no exec/file-read)",
 }
 
 

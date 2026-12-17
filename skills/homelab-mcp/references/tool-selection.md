@@ -10,6 +10,7 @@ Use the current schema for arguments, limits and supported values. Resolve names
 | Authenticated Arcane inventory (opt-in) | `arcane_inventory` |
 | Authenticated Proxmox inventory (opt-in) | `proxmox_inventory` |
 | IO delay and busiest guests on one Proxmox node | `proxmox_node_io` |
+| OS, hostname, IPs/MACs and filesystems inside one running QEMU VM (guest agent, no SSH) | `proxmox_guest_info` |
 | Root shell on a Proxmox node (approval card) | `ssh_exec` |
 | Host status | `system_health`, `server_status`, `diagnostic_exec`, `node_diagnostic`, `binary_info`, `process_inspect`, `node_diagnostic_batch` |
 | Free space on one exact mount point | `filesystem_capacity` (existing df -k read, exact mount selector, capacity numbers only, no card; access_denied/stale/not_reported are explicit, no sudo fallback) |

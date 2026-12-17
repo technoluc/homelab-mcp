@@ -88,7 +88,9 @@ class FixedTLSConnection(http.client.HTTPSConnection):
 SSH_GET=(re.compile(r"/api2/json/cluster/status\Z"),re.compile(r"/api2/json/cluster/resources\?type=vm\Z"),
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:status|rrddata\?timeframe=hour&cf=AVERAGE)\Z"),
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/(?:config(?:\?current=1)?|status/current)\Z"),
-         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/tasks/UPID%3A[A-Za-z0-9%._@!-]{1,240}/status\Z"))
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/tasks/UPID%3A[A-Za-z0-9%._@!-]{1,240}/status\Z"),
+         # QEMU guest agent: fixed read-only endpoints only (no file-read, exec or user list).
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/(?:info|get-osinfo|get-host-name|network-get-interfaces|get-fsinfo|get-time|get-timezone|get-vcpus)\Z"))
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
 
