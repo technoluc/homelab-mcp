@@ -50,6 +50,24 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
             kwargs["extensions"] = [advertise(UI, {"mimeTypes": ["text/html;profile=mcp-app"]})]
         return Client(self.server.mcp, **kwargs)
 
+    async def test_release_identity_separates_software_and_config(self):
+        software = "0123456789abcdef0123456789abcdef01234567"
+        cases = (
+            ({}, None, None),
+            ({"HOMELAB_SOFTWARE_COMMIT": software, "SOURCE_COMMIT": "89abcdef0123"}, software[:12], "89abcdef0123"),
+            ({"HOMELAB_SOFTWARE_COMMIT": "not-a-commit", "SOURCE_COMMIT": "zz"}, None, None),
+            ({"HOMELAB_SOFTWARE_COMMIT": software[:12]}, None, None),  # release builds pass the full SHA
+        )
+        for extra, expected_software, expected_config in cases:
+            with self.subTest(extra=sorted(extra)), patch.dict(os.environ, extra):
+                async with self.client("codex-mcp-client") as client:
+                    result = (await client.call_tool("auth_check", {})).structured_content
+                identity = result["identity"]
+                self.assertEqual(identity["software_version"], result["version"])
+                self.assertEqual(identity["software_commit"], expected_software)
+                self.assertEqual(identity["config_commit"], expected_config)
+                self.assertIn("build", result)  # unchanged field, kept for existing readers
+
     async def test_text_only_clients_get_web_review_and_no_capability(self):
         for name, family in (("codex-mcp-client", "codex"), ("claude-code", "claude-code"), (None, "unknown")):
             for mode in ("legacy", "2026-07-28"):

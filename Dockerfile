@@ -46,6 +46,10 @@ COPY --chmod=0644 skills/homelab-mcp/SKILL.md ./skills/homelab-mcp/
 COPY --chmod=0644 skills/homelab-mcp/agents/openai.yaml ./skills/homelab-mcp/agents/
 COPY --chmod=0644 skills/homelab-mcp/references/approvals.md skills/homelab-mcp/references/deployments.md skills/homelab-mcp/references/diagnostics.md skills/homelab-mcp/references/infrastructure.md skills/homelab-mcp/references/tool-selection.md skills/homelab-mcp/references/troubleshooting.md ./skills/homelab-mcp/references/
 COPY --chmod=0644 tests/runtime_web_review.py tests/runtime_coolify_provision.py ./
+# Software identity of release builds (release.yml passes the tagged commit); empty for local builds.
+ARG HOMELAB_SOFTWARE_COMMIT=
+ENV HOMELAB_SOFTWARE_COMMIT=${HOMELAB_SOFTWARE_COMMIT}
+LABEL org.opencontainers.image.revision="${HOMELAB_SOFTWARE_COMMIT}"
 USER app
 RUN --network=none test -r skills/homelab-mcp/SKILL.md && test -r skills/homelab-mcp/agents/openai.yaml && test -r skills/homelab-mcp/references/tool-selection.md
 EXPOSE 8000

@@ -51,6 +51,17 @@ from mcp.types import ResourceLink
 # reviewed round; SOURCE_COMMIT is set by Coolify builds when enabled.
 VERSION=skill_catalog.SKILL_VERSION
 BUILD=(os.getenv('SOURCE_COMMIT') or '')[:12] if re.fullmatch(r'[0-9a-f]{7,40}',os.getenv('SOURCE_COMMIT') or '') else None
+def release_identity()->dict:
+    """Which software and which deployment configuration this process runs (0.13.1, R2.1).
+
+    software_commit comes from the image itself (release build-arg, full SHA only);
+    config_commit is the deployment's SOURCE_COMMIT. build keeps its existing meaning.
+    """
+    software=os.getenv('HOMELAB_SOFTWARE_COMMIT') or ''
+    config=os.getenv('SOURCE_COMMIT') or ''
+    return {'software_version':VERSION,
+            'software_commit':software[:12] if re.fullmatch(r'[0-9a-f]{40}',software) else None,
+            'config_commit':config[:12] if re.fullmatch(r'[0-9a-f]{7,40}',config) else None}
 WIDGETS=load_native_widgets() if native_widget_enabled(('approval','dashboard'),'HOMELAB_NATIVE_APPROVALS_ENABLED') else load_widgets()
 auth=build_auth()
 mcp=FastMCP('Homelab',auth=auth,version=VERSION,providers=[skill_catalog.PROVIDER])
@@ -79,6 +90,7 @@ if native_widget_enabled(('center',),'HOMELAB_NATIVE_CENTER_ENABLED'):
 async def auth_check(ctx: Context)->dict:
     """Confirm authenticated MCP access without connecting to a server. Report bounded capability evidence for this request, not a guarantee of client delivery."""
     return {'authenticated':True,'service':'Homelab MCP','version':VERSION,'build':BUILD,
+            'identity':release_identity(),
             'widget_builds':{**{kind:w.build for kind,w in WIDGETS.items()}, **({'control-center':CENTER_WIDGET_URI.rsplit('-',1)[1][:16]} if CENTER_WIDGET_URI else {})},
             'capabilities': capability_evidence(ctx),
             'client_profile': {k:v for k,v in client_compat.profile(ctx).items()},

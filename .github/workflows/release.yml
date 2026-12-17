@@ -39,6 +39,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: true
+          build-args: |
+            HOMELAB_SOFTWARE_COMMIT=${{ github.sha }}
           tags: ghcr.io/${{ github.repository_owner }}/homelab-mcp:${{ github.ref_name }}
       - name: Digest
         run: echo "ghcr.io/${{ github.repository_owner }}/homelab-mcp@${{ steps.build.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
