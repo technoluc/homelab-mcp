@@ -45,6 +45,25 @@ class ParallelReadsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown host"):
             diagnostics.read_parallel({"a": lambda: 1, "b": boom})
 
+    def test_key_order_wins_over_completion_order(self):
+        done = []
+        def slow_a():
+            time.sleep(0.05); done.append("a"); raise ValueError("a")
+        def fast_b():
+            done.append("b"); raise RuntimeError("b")
+        with self.assertRaisesRegex(ValueError, "^a$"):
+            diagnostics.read_parallel({"a": slow_a, "b": fast_b, "c": lambda: done.append("c")})
+        self.assertEqual(sorted(done), ["a", "b", "c"])
+
+    def test_inside_an_approved_job_runs_sequentially_in_the_calling_thread(self):
+        import core
+        core.JOB.live_id = "job-synthetic"
+        try:
+            seen = diagnostics.read_parallel({"a": threading.get_ident, "b": threading.get_ident})
+        finally:
+            del core.JOB.live_id
+        self.assertEqual(set(seen.values()), {threading.get_ident()})
+
 
 if __name__ == "__main__":
     unittest.main()
