@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "instance": {
+    "id": "fixture-lab",
+    "label_prefix": "org.example.homelab"
+  },
+  "hosts": {
+    "paas-1": {
+      "ssh": "ops@paas-1.example.ts.net",
+      "role": "coolify",
+      "sudo": "password"
+    },
+    "paas-2": {
+      "ssh": "ops@paas-2.example.ts.net",
+      "role": "coolify",
+      "docker_requires_sudo": true
+    },
+    "node-a": {
+      "ssh": "ops@node-a.example.ts.net",
+      "role": "arcane_docker_vm",
+      "sudo": "password"
+    },
+    "node-b": {
+      "ssh": "ops@node-b.example.ts.net",
+      "role": "arcane_docker_vm"
+    },
+    "node-c": {
+      "ssh": "ops@node-c.example.ts.net",
+      "role": "arcane_docker_vm"
+    },
+    "node-d": {
+      "ssh": "ops@node-d.example.ts.net",
+      "role": "arcane_docker_vm"
+    },
+    "tools-1": {
+      "ssh": "svc@tools-1.example.ts.net",
+      "role": "other",
+      "sudo": "none"
+    }
+  },
+  "nas": {
+    "qnap": {
+      "kind": "qnap",
+      "ssh": "admin@192.168.40.200",
+      "label": "Fixture NAS",
+      "rom_share": "/share/Library",
+      "igir_root": "/share/Library/igir",
+      "read_roots": {
+        "inbox": "/share/Library/incoming",
+        "sorted": "/share/Library/sorted",
+        "duplicates": "/share/Library/duplicates"
+      }
+    }
+  },
+  "proxmox": {
+    "ssh_user": "root",
+    "nodes": [
+      {
+        "name": "hv-2",
+        "address": "192.168.40.12",
+        "cluster": "historical-cluster-1"
+      },
+      {
+        "name": "hv-4",
+        "address": "192.168.40.14",
+        "cluster": "historical-cluster-1"
+      },
+      {
+        "name": "hv-1",
+        "address": "192.168.40.11",
+        "cluster": "historical-cluster-2"
+      },
+      {
+        "name": "hv-3",
+        "address": "192.168.40.13",
+        "cluster": "historical-cluster-2"
+      },
+      {
+        "name": "hv-5",
+        "address": "192.168.40.15",
+        "cluster": "historical-cluster-2"
+      }
+    ],
+    "guests": [
+      {
+        "host": "node-d",
+        "node": "hv-1",
+        "kind": "qemu",
+        "vmid": 120
+      },
+      {
+        "host": "node-c",
+        "node": "hv-2",
+        "kind": "qemu",
+        "vmid": 118
+      },
+      {
+        "host": "node-b",
+        "node": "hv-3",
+        "kind": "qemu",
+        "vmid": 211
+      },
+      {
+        "host": "tools-1",
+        "node": "hv-3",
+        "kind": "lxc",
+        "vmid": 309
+      },
+      {
+        "host": "paas-2",
+        "node": "hv-4",
+        "kind": "qemu",
+        "vmid": 402
+      },
+      {
+        "host": "node-a",
+        "node": "hv-5",
+        "kind": "lxc",
+        "vmid": 307
+      }
+    ]
+  },
+  "coolify": {
+    "control_host": "paas-1",
+    "servers": {
+      "paas-1": "w21o552t7esv4qtnwe6zq9i9",
+      "paas-2": "tx3q2zu4o8hqehowvchiadpo"
+    }
+  },
+  "cup": {
+    "control_host": "paas-1",
+    "container": "cup-fixture",
+    "network": "cup-fixture-net"
+  },
+  "arcane": {
+    "manager_host": "node-d",
+    "endpoints": [
+      {
+        "address": "100.80.0.31",
+        "tls_name": "node-d.example.ts.net"
+      },
+      {
+        "address": "100.80.0.32"
+      }
+    ],
+    "tls_suffixes": [
+      "example.org"
+    ],
+    "agent_hosts": [
+      "node-a",
+      "node-b",
+      "node-c",
+      "node-d"
+    ]
+  },
+  "topology": {
+    "origins": [
+      "paas-1",
+      "paas-2"
+    ]
+  },
+  "diagnostics": {
+    "cidrs": [
+      "192.168.40.0/24",
+      "192.168.0.0/16",
+      "172.16.0.0/12",
+      "100.64.0.0/10",
+      "127.0.0.1/32"
+    ],
+    "dns_suffixes": [
+      "example.org",
+      "example.ts.net"
+    ]
+  }
+}

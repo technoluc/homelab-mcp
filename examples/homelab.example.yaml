@@ -1,0 +1,66 @@
+# Homelab MCP configuration, schema v1 (non-secret). Fictional example values:
+# RFC 2606 names and RFC 5737 / RFC 6598 addresses. Validate before deploying:
+#   python homelab_config.py validate homelab.yaml
+# Secrets (OIDC client secret, API tokens, sudo passwords, keys) never go here.
+schema_version: 1
+
+instance:
+  id: home
+  label_prefix: org.example.homelab   # Docker labels on routine test containers
+
+hosts:                                 # every host a tool may address over SSH
+  paas-2:
+    ssh: ops@paas-2.example.ts.net
+    role: coolify                      # coolify | arcane_docker_vm | docker | other
+    sudo: password                     # nopasswd (default) | password | none
+  paas-1:
+    ssh: ops@paas-1.example.ts.net
+    role: coolify
+    docker_requires_sudo: true         # Docker socket only via sudo on this host
+  node-c:
+    ssh: ops@node-c.example.ts.net
+    role: arcane_docker_vm
+
+nas:
+  nas-01:
+    kind: qnap
+    ssh: admin@192.0.2.50
+    label: Example NAS
+    rom_share: /share/Library
+    igir_root: /share/Library/igir
+    read_roots:                        # fixed roots for read-only file tools
+      inbox: /share/Library/incoming
+
+proxmox:
+  ssh_user: root                       # nodes are read with pvesh over SSH
+  nodes:
+    - {name: hv-4, address: 192.0.2.21, cluster: cluster-a}
+  guests:                              # which managed host is which guest
+    - {host: node-c, node: hv-4, kind: qemu, vmid: 120}
+    - {host: paas-1, node: hv-4, kind: qemu, vmid: 1002}
+
+coolify:
+  control_host: paas-2
+  servers:                             # SSH alias -> Coolify server UUID
+    paas-2: exampleexampleexample01
+    paas-1: exampleexampleexample02
+
+cup:
+  control_host: paas-2
+  container: cup
+  network: cup_default
+
+arcane:
+  manager_host: node-c
+  endpoints:
+    - {address: 100.64.0.10, tls_name: node-c.example.ts.net}
+  tls_suffixes: [example.org]
+  agent_hosts: [node-c]
+  agent_ids: {node-c: "0"}         # 0 = the manager's local agent
+
+topology:
+  origins: [paas-2, paas-1]            # hosts that probe routes to the Proxmox nodes
+
+diagnostics:                           # defaults; DIAGNOSTIC_* env may override
+  cidrs: [192.0.2.0/24, 100.64.0.0/10, 127.0.0.1/32]
+  dns_suffixes: [example.org, example.ts.net]

@@ -1,0 +1,32 @@
+{
+  "name": "homelab-sdk-probe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test controller.test.mjs",
+    "build": "vite build && node sanitize-bundle.mjs && node append-notices.mjs && node verify-bundle.mjs"
+  },
+  "dependencies": {
+    "@openai/apps-sdk-ui": "0.2.2",
+    "@modelcontextprotocol/ext-apps": "2.1.0",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.18",
+    "tailwindcss": "4.1.18",
+    "vite": "6.4.6",
+    "vite-plugin-singlefile": "2.3.4"
+  },
+  "overrides": {
+    "lodash": "4.18.1",
+    "katex": "0.18.2"
+  }
+}

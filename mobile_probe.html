@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Homelab verbindingstest</title>
+<style>
+:root{color-scheme:light dark}body{margin:0;padding:12px;padding-top:max(12px,var(--safe-top,0px));padding-bottom:max(12px,var(--safe-bottom,0px));padding-left:max(12px,var(--safe-left,0px));padding-right:max(12px,var(--safe-right,0px));font:16px system-ui;color:var(--color-text-primary,inherit);background:transparent}
+p{margin:8px 0}button{font:inherit;min-height:48px;padding:8px 12px;border:1px solid var(--color-border-primary,#888);border-radius:8px;background:var(--color-background-secondary,transparent);color:var(--color-text-primary,inherit)}button:disabled{opacity:.55}button:focus-visible{outline:2px solid currentColor;outline-offset:2px}.small{font-size:12px;opacity:.8}
+</style></head><body>
+<strong>Homelab verbindingstest</strong><p id="status" role="status">HTML zichtbaar · verbinding controleren…</p>
+<button id="test" disabled>Test verbinding</button><p id="diagnostic" class="small" role="status">Bridge: initialiseren</p><p class="small">Widgetbuild: __HOMELAB_WIDGET_BUILD__</p>
+<script>
+'use strict';
+const status=document.getElementById('status'),button=document.getElementById('test'),diagnostic=document.getElementById('diagnostic');
+let route='initializing',busy=false,closed=false,seq=0;
+const pending=new Map();
+const protocol='2026-01-26';
+const cssKeys=['--color-text-primary','--color-background-secondary','--color-border-primary'];
+function context(ctx){
+  if(!ctx||typeof ctx!=='object')return;
+  const style=document.documentElement.style;
+  if(ctx.theme==='light'||ctx.theme==='dark')style.colorScheme=ctx.theme;
+  if(ctx.styles&&Object.prototype.hasOwnProperty.call(ctx.styles,'variables')){
+    const vars=ctx.styles.variables||{};
+    for(const key of cssKeys){
+      const value=vars[key];
+      if(typeof value==='string'&&value.length<=128&&!/[;{}]|url\s*\(/i.test(value)&&CSS.supports('color',value))style.setProperty(key,value);
+      else style.removeProperty(key);
+    }
+  }
+  if(ctx.safeAreaInsets&&typeof ctx.safeAreaInsets==='object'){
+    for(const side of ['top','right','bottom','left']){
+      const n=ctx.safeAreaInsets[side];
+      if(typeof n==='number'&&Number.isFinite(n))style.setProperty('--safe-'+side,Math.max(0,Math.min(96,n))+'px');
+    }
+  }
+}
+function send(m){parent.postMessage({jsonrpc:'2.0',...m},'*');}
+function rpc(method,params){
+  if(closed)return Promise.reject(Error('closed'));
+  return new Promise((resolve,reject)=>{
+    const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('timeout'));},8000);
+    pending.set(id,{resolve,reject,timer});
+    try{send({id,method,params});}catch(_){clearTimeout(timer);pending.delete(id);reject(Error('bridge'));}
+  });
+}
+function boundedLegacy(){
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('timeout')),8000);
+    Promise.resolve().then(()=>window.openai.callTool('auth_check',{})).then(
+      r=>{clearTimeout(timer);resolve(r);},()=>{clearTimeout(timer);reject(Error('bridge'));});
+  });
+}
+function show(message,detail){if(!closed){status.textContent=message;diagnostic.textContent=detail;}}
+function finish(){
+  closed=true;button.disabled=true;
+  for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('closed'));}
+  pending.clear();window.removeEventListener('message',onMessage);
+}
+function onMessage(e){
+  if(e.source!==parent||e.data?.jsonrpc!=='2.0'||closed)return;
+  const m=e.data;
+  if(m.method==='ui/resource-teardown'&&(typeof m.id==='number'||typeof m.id==='string')){
+    finish();send({id:m.id,result:{}});return;
+  }
+  if(m.method==='ui/notifications/host-context-changed'&&route==='native'){context(m.params);return;}
+  if(m.method||!pending.has(m.id))return;
+  const p=pending.get(m.id);clearTimeout(p.timer);pending.delete(m.id);
+  if(m.error||!Object.prototype.hasOwnProperty.call(m,'result'))p.reject(Error('bridge'));
+  else p.resolve(m.result);
+}
+window.addEventListener('message',onMessage);
+rpc('ui/initialize',{protocolVersion:protocol,appInfo:{name:'Homelab mobile probe',version:'0.7.0'},appCapabilities:{}}).then(r=>{
+  if(closed)return;
+  if(!r||r.protocolVersion!==protocol)throw Error('protocol');
+  context(r.hostContext);send({method:'ui/notifications/initialized',params:{}});
+  route='native';show('HTML en MCP Apps bridge geladen','Bridge: native · klaar');button.disabled=false;
+}).catch(e=>{
+  if(closed)return;
+  route=typeof window.openai?.callTool==='function'?'legacy':'unavailable';
+  show(route==='legacy'?'HTML en legacy bridge beschikbaar':'HTML geladen, bridge niet bevestigd','Bridge: '+route+' · '+(e.message==='timeout'?'timeout':'initialisatie niet bevestigd'));
+  button.disabled=route==='unavailable';
+});
+button.addEventListener('click',async e=>{
+  if(!e.isTrusted||busy||closed||!['native','legacy'].includes(route))return;
+  busy=true;button.disabled=true;show('Verbinding testen…','Bridge: '+route);
+  try{
+    const r=route==='native'?await rpc('tools/call',{name:'auth_check',arguments:{}}):await boundedLegacy();
+    if(!r||typeof r!=='object'||r.isError||r.is_error)throw Error('tool');
+    const data=r.structuredContent||r.structured_content||r;
+    if(data.authenticated!==true||data.service!=='Homelab MCP')throw Error('result');
+    show('Toolaanroep geslaagd (read-only)','Bridge: '+route+' · authenticatie bevestigd');
+  }catch(e){show('Toolaanroep niet bevestigd','Bridge: '+route+' · '+(e.message==='timeout'?'timeout':e.message==='tool'?'toolfout':'resultaat niet bevestigd'));}
+  finally{busy=false;if(!closed)button.disabled=false;}
+});
+</script></body></html>

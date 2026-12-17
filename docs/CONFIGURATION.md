@@ -1,0 +1,71 @@
+# Configuration (schema v1)
+
+Homelab MCP reads one owner-declared, **non-secret** configuration file that
+describes the installation. Every host, address, path and mapping a tool may
+touch comes from this file; tool arguments can only select among configured
+entries and can never add one. Secrets stay in the environment or the
+read-only secrets mount (see [the security model](SECURITY.md)).
+
+## Source and precedence
+
+Exactly one source is used, never merged:
+
+1. `HOMELAB_CONFIG=/path/homelab.yaml` (or `.json`). Invalid or unreadable =
+   the server refuses to start (fail-closed).
+2. Legacy: `HOSTS_FILE` or a `hosts.json` beside the code. Only `hosts` is
+   filled; every other integration is disabled. A warning is printed.
+3. Nothing: an empty configuration, every integration disabled.
+
+`DIAGNOSTIC_CIDRS` / `DIAGNOSTIC_DNS_SUFFIXES` in the environment still
+override the `diagnostics` defaults (validated the same way). Integration
+switches and secrets (`PVE_CLUSTER_*`, `ARCANE_INVENTORY_*`, `COOLIFY_API_*`,
+`OIDC_*`, `SUDO_PASSWORD_*`) remain environment variables in v1.
+
+Validate before deploying:
+
+```
+python homelab_config.py validate homelab.yaml
+```
+
+## Reference
+
+See [examples/homelab.example.yaml](../examples/homelab.example.yaml) for a
+complete, commented example.
+
+| Key | Meaning |
+|---|---|
+| `schema_version` | Required. This server supports `1`. |
+| `instance.id` | Short instance name. |
+| `instance.label_prefix` | Reverse-DNS prefix for Docker labels on routine test containers (default `io.homelab-mcp`). Changing it changes the routine-test recipe digest. |
+| `hosts.<alias>.ssh` | `user@address` used with strict known_hosts. |
+| `hosts.<alias>.role` | `coolify`, `arcane_docker_vm`, `docker` or `other` (topology label only, never authority). |
+| `hosts.<alias>.sudo` | `nopasswd` (default), `password` (needs `SUDO_PASSWORD_<ALIAS>`), `none`. |
+| `hosts.<alias>.docker_requires_sudo` | Docker reads/actions on this host always elevate. |
+| `nas.<alias>` | `kind: qnap`, `ssh`, `label`, `rom_share`, `igir_root`, `read_roots` (alias → absolute path for read-only file tools). |
+| `proxmox.ssh_user` | SSH user for the nodes (default `root`; reads are fixed `pvesh get`, changes need approval). |
+| `proxmox.nodes[]` | `name`, `address` (IP), `cluster`. |
+| `proxmox.guests[]` | Which managed host is which guest: `host`, `node`, `kind` (`qemu`/`lxc`), `vmid`. |
+| `coolify.control_host` / `coolify.servers` | Host running Coolify; SSH alias → Coolify server UUID. |
+| `cup.control_host` | Host running Cup. |
+| `cup.container`, `cup.network` | Docker container name of Cup and the Compose network it joins (set both, or neither to disable Cup). The adapter still checks the image version, running state and a private network address before calling Cup. |
+| `arcane.manager_host`, `endpoints[]`, `tls_suffixes`, `agent_hosts`, `agent_ids` | Allowed Arcane HTTPS endpoints (an endpoint's own `tls_name` is accepted for that address; other TLS names must sit under a suffix), the hosts that may map to agents, and their agent IDs (`0` or a UUID; the legacy `ARCANE_AGENT_<HOST>` variable must agree when both are set). |
+| `topology.origins` | Hosts that probe routes to the Proxmox nodes. |
+| `diagnostics.cidrs` / `dns_suffixes` | Default diagnostic target policy. Only private, loopback or CGNAT IPv4 ranges. |
+
+Validation rejects unknown keys, references to unconfigured hosts or nodes,
+names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,
+non-absolute or traversing paths, public diagnostic ranges and unsupported
+schema versions.
+
+## Migrating from hosts.json and built-in constants
+
+1. Start from the example; copy each `hosts.json` entry to `hosts.<alias>.ssh`.
+2. Move what used to be code constants into the file: NAS, Proxmox nodes and
+   guests, Coolify server UUIDs, Cup/Coolify control host, Arcane endpoints and
+   agent hosts, topology origins, diagnostic defaults, sudo profiles.
+3. `python homelab_config.py validate`, then mount the file read-only and set
+   `HOMELAB_CONFIG`. Compare `server_capabilities`/`auth_check` and the tool
+   catalog before and after; they must be identical.
+
+Schema changes bump `schema_version`; a server only starts with a version it
+lists in `SUPPORTED_SCHEMA_VERSIONS`.

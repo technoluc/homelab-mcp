@@ -1,0 +1,16 @@
+@import "tailwindcss" source(none);
+@source "./main.jsx";
+@import "@openai/apps-sdk-ui/css";
+@source "../node_modules/@openai/apps-sdk-ui";
+:root { color-scheme: light dark; }
+body { margin: 0; background: transparent; }
+.probe {
+  padding: max(8px, var(--safe-top, 0px)) max(8px, var(--safe-right, 0px)) 4px max(8px, var(--safe-left, 0px));
+}
+.build-info {
+  padding: 0 max(8px, var(--safe-right, 0px)) max(8px, var(--safe-bottom, 0px)) max(8px, var(--safe-left, 0px));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+button { min-height: 44px; }
+button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

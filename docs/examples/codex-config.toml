@@ -1,0 +1,4 @@
+# ~/.codex/config.toml — OAuth tokens are stored by `codex mcp login`, never here.
+[mcp_servers.homelab]
+url = "https://mcp.example.org/mcp"
+tool_timeout_sec = 60

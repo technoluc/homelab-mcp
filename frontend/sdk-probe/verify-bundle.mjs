@@ -1,0 +1,12 @@
+import { readFile, readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+const paths = await readdir(new URL('./dist/', import.meta.url));
+assert.deepEqual(paths, ['index.html'], 'artifact must be one file');
+const bytes = await readFile(new URL('./dist/index.html', import.meta.url));
+const html = bytes.toString('utf8');
+assert.equal(html.split('__HOMELAB_WIDGET_BUILD__').length, 2, 'one canonical marker required');
+assert.match(html, /Widgetbuild: __HOMELAB_WIDGET_BUILD__/);
+assert.doesNotMatch(html, /<(?:script|img|iframe|link)\b[^>]*\b(?:src|href)\s*=/i, 'external assets prohibited');
+assert.doesNotMatch(html, /@import\s*(?:url\s*\(|["'])/i, 'CSS imports prohibited');
+console.log(JSON.stringify({ bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
