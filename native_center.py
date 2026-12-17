@@ -30,7 +30,7 @@ def with_refresh_hint(result):
     if isinstance(result, dict) and result.get("stale") is True:
         age = result.get("age_seconds")
         result = {**result, "refresh_hint": ("Snapshot is " + (str(age // 60) + " min" if type(age) is int and age >= 0 else "of unknown age")
-                  + " old, beyond its TTL. Over an hour old, a read-only background refresh starts automatically; reopen in a minute, use the widget's refresh button, or call infra_refresh with refresh_cup=false (read-only, no CUP scan).")}
+                  + " old, beyond its TTL. Once past its TTL, a read-only background refresh starts automatically (cached CUP read, no new CUP scan); reopen in a minute, use the widget's refresh button, or call infra_refresh with refresh_cup=false (read-only, no CUP scan).")}
     return result
 
 

@@ -177,10 +177,16 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                             "homelab_upload": {"host": "node-a", "destination": "~/notes.txt"}}
                     for prompt in expected:
                         text = (await client.get_prompt(prompt, args.get(prompt, {}))).messages[0].content.text
-                        mentioned = set(re.findall(r"\b([a-z]+(?:_[a-z]+)+)\b", text)) - {"action_id", "approval_url", "destination_path", "destination_name", "next_offset", "refresh_cup", "upload_url", "in_use"}
+                        mentioned = set(re.findall(r"\b([a-z]+(?:_[a-z]+)+)\b", text)) - {"action_id", "approval_url", "destination_path", "destination_name", "next_offset", "refresh_cup", "upload_url", "in_use", "report_default", "cup_updates"}
                         self.assertTrue(mentioned, prompt)
                         self.assertLessEqual(mentioned, tools, (prompt, mentioned - tools))
                         self.assertIn("human approval", text)
+                # Result fields named in prompts must be real fields of a preparation result.
+                async with self.client("codex-mcp-client") as client:
+                    prepared = (await client.call_tool("ssh_exec", {"host": "node-a", "script": "true"})).structured_content
+                    inventory = next(t for t in await client.list_tools() if t.name == "infra_inventory")
+                self.assertTrue({"approval_url", "report_default"} <= set(prepared))
+                self.assertIn("cup_updates", inventory.inputSchema["properties"]["section"]["enum"])
 
     async def test_job_wait_reports_wait_progress_without_claiming_completion(self):
         async with self.client("claude-code") as client:

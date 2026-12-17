@@ -695,7 +695,7 @@ def routine_test_image(policy_id:str,request_key:str)->dict:
 @mcp.tool(annotations=RO, meta=AUTH_META)
 @performance_ops.measured('tool')
 def cup_list_updates()->dict:
-    """Refresh Cup synchronously and return a fresh scan without approval. No container changes. Use host: local is the configured Cup control host; named agents map to configured hosts. Verify exact runtime stack before execution."""
+    """Refresh Cup synchronously and return a fresh scan without approval (up to about 90 s). No container changes. Runs on the configured Cup control host; named agents map to configured hosts. For cached results without a new scan use infra_inventory(section='cup_updates'). Verify exact runtime stack before execution."""
     return cup_ops.list_updates()
 
 @mcp.tool(annotations=RO, meta=AUTH_META)

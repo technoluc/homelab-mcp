@@ -41,9 +41,35 @@ CLIENTS = (
 SAMPLE_HOST = "node-a"  # tests/fixtures/homelab.json
 SAMPLE_SCRIPT = "touch /tmp/homelab-approval-test"
 
-# Text corrections reviewed for v0.13.1. Everything else must be byte-identical.
+# Text corrections reviewed for v0.13.1: key -> (reason, sha256 of the approved new text).
+# Any other text change, or a further edit of these texts, fails until reviewed here.
 TEXT_CHANGES_ALLOWED = {
+    "cup_list_updates": (
+        "R2.5: describe the fresh scan; drop the phantom host parameter; name the cached read",
+        "1c433202a56ec5350b7a31ea955cecf6809fcfcb889ac66e71362edc32b2714d"),
+    "prompt:homelab_status": (
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
+        "722198be02c4ee259cd4c58df46f07afd78c02efc3a306eeb0e33f980c6e479c"),
+    "prompt:homelab_diagnose": (
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
+        "e7eab22142a5787f02582e247277e3dfeb276035f3a980d2d248bf448938f141"),
+    "prompt:homelab_follow_job": (
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
+        "ddfa30d4b868fb1b26de84a9eb606dc1b2e79844b1b7799386af44e0c7dd6b48"),
+    "prompt:homelab_upload": (
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn)",
+        "d2f628b3deb10d74d5c3cdbdb2fba5d4a7c12307e178c5ff449c03acf7deac4f"),
+    "prompt:homelab_updates": (
+        "R2.4: one follow-up path; RULES defer to the per-action approval instruction (ChatGPT report_default ends the turn); R2.5: read cached CUP results unless a fresh scan is asked",
+        "9ff647bdf5573bb1c0eb64c1ac2d78cafd421499a7e292bc6c8aa6f9dae83d39"),
 }
+
+
+def _text_ok(key, golden_text, current_text):
+    if golden_text == current_text:
+        return True
+    entry = TEXT_CHANGES_ALLOWED.get(key)
+    return bool(entry) and hashlib.sha256(current_text.encode()).hexdigest() == entry[1]
 
 _HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -200,8 +226,9 @@ def compare(golden, current):
         for field in ("title", "inputSchema", "outputSchema", "annotations", "meta"):
             if g.get(field) != c.get(field):
                 problems.append(f"tool {name}: {field} changed")
-        if g.get("description") != c.get("description") and name not in TEXT_CHANGES_ALLOWED:
-            problems.append(f"tool {name}: description changed without TEXT_CHANGES_ALLOWED entry")
+        if not _text_ok(name, g.get("description", ""), c.get("description", "")):
+            problems.append(f"tool {name}: description changed without matching TEXT_CHANGES_ALLOWED entry "
+                            f"(sha256 {hashlib.sha256(c.get('description', '').encode()).hexdigest()})")
     for key, g in golden.get("approval_matrix", {}).items():
         c = current.get("approval_matrix", {}).get(key)
         if c is None:
@@ -209,7 +236,7 @@ def compare(golden, current):
             continue
         if {k: v for k, v in g.items() if k != "text"} != {k: v for k, v in c.items() if k != "text"}:
             problems.append(f"approval routing changed: {key}")
-        elif g["text"] != c["text"] and "approval_presentation" not in TEXT_CHANGES_ALLOWED:
+        elif not _text_ok("approval_presentation:" + key, g["text"], c["text"]):
             problems.append(f"approval text changed: {key}")
     for key in sorted(golden["clients"]):
         if key not in current["clients"]:
@@ -226,7 +253,7 @@ def compare(golden, current):
         for field in ("resources", "resource_templates", "approval"):
             if field == "approval":
                 ga, ca = dict(g[field]), dict(c[field])
-                text_ok = ga.get("approval") == ca.get("approval") or "approval_presentation" in TEXT_CHANGES_ALLOWED
+                text_ok = _text_ok("approval_text:" + key, ga.get("approval", ""), ca.get("approval", ""))
                 ga.pop("approval"), ca.pop("approval")
                 if ga != ca:
                     problems.append(f"{key}: approval routing changed")
@@ -247,8 +274,9 @@ def compare(golden, current):
                 problems.append(f"{key}: prompt removed: {name}")
             elif cp["arguments"] != prompt["arguments"]:
                 problems.append(f"{key}: prompt {name} arguments changed")
-            elif cp["text"] != prompt["text"] and f"prompt:{name}" not in TEXT_CHANGES_ALLOWED:
-                problems.append(f"{key}: prompt {name} text changed without TEXT_CHANGES_ALLOWED entry")
+            elif not _text_ok(f"prompt:{name}", prompt["text"], cp["text"]):
+                problems.append(f"{key}: prompt {name} text changed without matching TEXT_CHANGES_ALLOWED entry "
+                                f"(sha256 {hashlib.sha256(cp['text'].encode()).hexdigest()})")
     return problems
 
 
