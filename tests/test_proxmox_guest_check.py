@@ -22,8 +22,9 @@ JOURNAL = ("2026-12-17T10:00:00+0000 node-c app[1]: starting\n"
 
 class Guest:
     """Fake pvesh behind the existing allowlist: records argv, returns scripted exec results."""
-    def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running"):
+    def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running", truncated=False):
         self.out, self.code, self.exited, self.polls, self.config, self.state = out, code, exited, polls, config, state
+        self.truncated = truncated
         self.runs = []
 
     def run(self, host, args, timeout=30):
@@ -38,6 +39,7 @@ class Guest:
         if route.endswith("/agent/exec-status"):
             self.polls -= 1
             done = self.exited and self.polls <= 0
+            if done and self.truncated: return {**self.ok({}), "truncated": True}
             return self.ok({"exited": 1, "exitcode": self.code, "out-data": self.out} if done else {"exited": 0})
         raise AssertionError(args)
 
@@ -169,6 +171,44 @@ class ExecutionTests(unittest.TestCase):
         with patch.dict(p.os.environ, {**CFG, "HOMELAB_QGA_PROFILES": "failed_units"}, clear=True), \
              patch.object(p, "_request", side_effect=AssertionError("no API exec")):
             self.assertEqual(g.guest_check("1", 118, "failed_units")["status"], "unsupported_transport")
+
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_truncated_exec_status_is_partial_not_timeout_and_not_repolled(self):
+        guest = Guest(out="x" * 10, truncated=True)
+        r = check(guest, "failed_units")
+        self.assertEqual((r["status"], r["reason"]), ("partial", "response_size_limit"))
+        self.assertEqual(len(guest.execs()), 1)
+        self.assertEqual(sum(1 for a in guest.runs if a[2].endswith("/agent/exec-status")), 1)
+
+    def test_journal_redaction_covers_keyed_prefixed_url_and_header_forms(self):
+        lines = ['{"password":"s3cr3t-synthetic","user":"x"}', "PGPASSWORD=s3cr3t-synthetic psql",
+                 "DB_PASSWORD='s3cr3t-synthetic'", "connect postgres://app:s3cr3t-synthetic@db.example.com/x",
+                 "X-Api-Key: s3cr3t-synthetic", "Cookie: session=s3cr3t-synthetic", "client_secret: s3cr3t-synthetic",
+                 "token 0123456789abcdef01234567"]
+        out = g._redact("\n".join(lines))
+        self.assertNotIn("s3cr3t-synthetic", out)
+        self.assertNotIn("0123456789abcdef01234567", out)
+        self.assertIn("db.example.com", out)
+
+    def test_pvesh_runner_only_accepts_builder_argv(self):
+        c = {"node": "node-a", "nodes": ["node-a"]}
+        with patch("core.run", side_effect=AssertionError("must not run")):
+            for bad in (["pvesh", "get", "/nodes", "--output-format", "json"],
+                        ["pvesh", "create", "/nodes/node-a/qemu/118/agent/exec", "--command", "rm", "--output-format", "json"]):
+                with self.assertRaises(ValueError): p._pvesh(c, bad)
+            good = p.qga_exec_args("node-a", 118, ["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"]) \
+                if any(r.match("\x00".join(["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"])) for r in p.QGA_EXEC) else None
+            if good is not None:
+                good.insert(3, "--extra")
+                with self.assertRaises(ValueError): p._pvesh(c, good)
+        self.assertFalse(hasattr(p, "pvesh"))
+
+    def test_guest_info_projection_tolerates_wrong_types(self):
+        for section, data in (("agent", {"result": ["x"]}), ("hostname", {"result": "x"}),
+                              ("network", {"result": [{"name": "eth0", "ip-addresses": {"a": 1}}]})):
+            g._project(section, data)
 
 
 if __name__ == "__main__":

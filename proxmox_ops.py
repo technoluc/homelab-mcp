@@ -105,6 +105,20 @@ QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
     r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager"))
 _NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
+class _Argv(list):
+    """An argv built by pvesh_args or qga_exec_args; _pvesh runs nothing else."""
+
+def _allowed_pvesh(args):
+    if not isinstance(args,_Argv): return False
+    if args[1:2]==["create"] and args[2].endswith("/agent/exec"):
+        # Re-derive the exec form from its parts so a mutated argv cannot pass.
+        m=re.fullmatch(r"/nodes/([^/]+)/qemu/([0-9]{3,9})/agent/exec",args[2])
+        cmd=args[3:-2]
+        if not m or len(cmd)%2 or any(cmd[i]!="--command" for i in range(0,len(cmd),2)): return False
+        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2])
+        except ValueError: return False
+    return len(args)>=5 and args[0]=="pvesh" and args[1] in ("get","create") and args[-2:]==["--output-format","json"]
+
 def qga_exec_args(node,vmid,argv):
     """pvesh call that starts one allowlisted guest-agent command; anything else is refused."""
     if not isinstance(node,str) or not _NODE.match(node) or type(vmid) is not int or not 100<=vmid<=999999999:
@@ -114,7 +128,7 @@ def qga_exec_args(node,vmid,argv):
         raise ValueError("unsupported_exec_profile")
     args=["pvesh","create","/nodes/"+node+"/qemu/"+str(vmid)+"/agent/exec"]
     for a in argv: args+=["--command",a]
-    return args+["--output-format","json"]
+    return _Argv(args+["--output-format","json"])
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
 
@@ -127,19 +141,26 @@ def pvesh_args(method,path):
     route,_,query=path[len("/api2/json"):].partition("?")
     pid=re.fullmatch(r"pid=([0-9]{1,9})",query)
     extra=["--pid",pid.group(1)] if pid and route.endswith("/agent/exec-status") else QUERY[query] if query else []
-    return ["pvesh",verb,unquote(route),*extra,"--output-format","json"]
+    return _Argv(["pvesh",verb,unquote(route),*extra,"--output-format","json"])
 
 @performance_ops.measured('api','proxmox_ssh')
 def ssh_request(c,method,path):
     """Same result shape as the API transport, over root SSH and pvesh on a cluster node."""
-    return pvesh(c,pvesh_args(method,path))
+    return _pvesh(c,pvesh_args(method,path))
 
-def pvesh(c,args):
-    """Run one already allowlisted pvesh argv on the configured node (failover to the others)."""
+@performance_ops.measured('api','proxmox_ssh')
+def qga_exec(c,node,vmid,argv):
+    """Start one allowlisted guest-agent command (see QGA_EXEC)."""
+    return _pvesh(c,qga_exec_args(node,vmid,argv))
+
+def _pvesh(c,args,timeout=30):
+    """Run one allowlisted pvesh argv on the configured node (failover to the others).
+    Refuses any argv that is not a fixed read (pvesh_args) or an allowlisted guest exec."""
     import core
+    if not _allowed_pvesh(args): raise ValueError("unsupported_pvesh_call")
     last={"status":"failed","reason":"ssh_unreachable"}
     for node in [c["node"]]+[n for n in c.get("nodes",[]) if n!=c["node"]]:
-        r=core.run(node,args,timeout=30)
+        r=core.run(node,args,timeout=timeout)
         code=r.get("exit_code")
         if code==255:
             out=str(r.get("output") or "").lower()

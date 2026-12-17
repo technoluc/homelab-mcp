@@ -48,13 +48,14 @@ def _agent_enabled(config):
 
 def _project(section, data):
     r = data.get("result") if isinstance(data, dict) else None
+    d = r if isinstance(r, dict) else {}
     if section == "agent":
-        return {"version": _text((r or {}).get("version"), 32)}
+        return {"version": _text(d.get("version"), 32)}
     if section == "os":
         r = r if isinstance(r, dict) else {}
         return {k.replace("-", "_"): _text(r.get(k)) for k in ("id", "name", "pretty-name", "version-id", "kernel-release", "machine")}
     if section == "hostname":
-        return {"hostname": _text((r or {}).get("host-name"), 253)}
+        return {"hostname": _text(d.get("host-name"), 253)}
     if section == "network":
         out = []
         for i in (r if isinstance(r, list) else [])[:64]:
@@ -62,7 +63,8 @@ def _project(section, data):
                 continue
             mac = str(i.get("hardware-address") or "").lower()
             addrs = []
-            for a in (i.get("ip-addresses") or [])[:MAX_ADDRS]:
+            raw_addrs = i.get("ip-addresses")
+            for a in (raw_addrs if isinstance(raw_addrs, list) else [])[:MAX_ADDRS]:
                 if isinstance(a, dict) and isinstance(a.get("ip-address"), str):
                     addrs.append({"address": _text(a["ip-address"], 64), "prefix": _int(a.get("prefix")),
                                   "family": a.get("ip-address-type") if a.get("ip-address-type") in ("ipv4", "ipv6") else None})
@@ -173,11 +175,15 @@ POLICY_ENV = "HOMELAB_QGA_PROFILES"
 PROFILES = ("failed_units", "service_status", "listening_ports", "resources", "readiness", "journal_tail")
 UNIT = re.compile(r"[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.(?:service|socket|timer)\Z")
 POLL_SECONDS = 0.5
+POLL_TIMEOUT = 10
 DEADLINE_SECONDS = 20
 MAX_OUTPUT = 64 * 1024
 MAX_JOURNAL_BYTES = 16 * 1024
 _TOKENISH = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-                       r"|\b[A-Fa-f0-9]{32,}\b|\b[A-Za-z0-9+/_-]{40,}={0,2}")
+                       r"|\b[A-Fa-f0-9]{24,}\b|\b[A-Za-z0-9+/_-]{32,}={0,2}")
+# key=value / "key":"value" / header forms, including prefixed names (DB_PASSWORD, PGPASSWORD, X-Api-Key, Cookie).
+_KEYED = re.compile(r"""(?i)(["']?[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|auth(?:orization)?|cookie|session)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)""")
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 
 
 def enabled_profiles():
@@ -210,6 +216,8 @@ def profile_argv(profile, unit=None, lines=None):
 
 def _redact(text):
     text = core.redact(text)
+    text = _URL_USERINFO.sub(r"\1[REDACTED]@", text)
+    text = _KEYED.sub(r"\1[REDACTED]", text)
     return _TOKENISH.sub("[REDACTED]", text)
 
 
@@ -239,7 +247,7 @@ def _parse(profile, code, out):
                 socks.append({"proto": f[0], "local": f[4][:64]})
         return {"sockets": socks}
     if profile == "resources":
-        load = lines[0].split()[:3] if lines else []
+        load = [float(x) for x in (lines[0].split()[:3] if lines else []) if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", x)]
         mem = {}
         for l in lines[1:]:
             k, _, v = l.partition(":")
@@ -272,21 +280,30 @@ def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
     if "status" in resolved:
         return {**resolved, "profile": profile}
     c, base = resolved["c"], {**resolved["base"], "profile": profile}
-    started = proxmox_ops.pvesh(c, proxmox_ops.qga_exec_args(base["node"], vmid, argv))
+    try:
+        started = proxmox_ops.qga_exec(c, base["node"], vmid, argv)
+    except ValueError:
+        return {**base, "status": "unsupported_target", "reason": "node or command outside the fixed shapes"}
     pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
     if type(pid) is not int or pid < 0:
         return {**base, "status": "agent_not_responding" if started["status"] != "ok" else "unknown", "reason": started.get("reason")}
     deadline = time.monotonic() + DEADLINE_SECONDS
-    path = resolved["prefix"] + "/agent/exec-status?pid=" + str(pid)
+    status_args = proxmox_ops.pvesh_args("GET", resolved["prefix"] + "/agent/exec-status?pid=" + str(pid))
+    delay = POLL_SECONDS
     while True:
-        r = proxmox_ops.ssh_request(c, "GET", path)
+        r = proxmox_ops._pvesh(c, status_args, timeout=POLL_TIMEOUT)
+        if r["status"] == "partial":
+            # The agent drops a finished exec status once read: report, never re-poll or re-run.
+            return {**base, "status": "partial", "reason": "response_size_limit", "trust": "guest_reported_untrusted",
+                    "note": "The command finished but its output exceeded the transport limit; use fewer lines."}
         data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
         if data is not None and data.get("exited") in (1, True):
             break
         if time.monotonic() >= deadline:
             return {**base, "status": "timeout", "trust": "guest_reported_untrusted",
                     "note": "No result within the deadline; the read-only command may still be running in the guest. Not retried."}
-        time.sleep(POLL_SECONDS)
+        time.sleep(delay)
+        delay = min(delay * 2, 2) if delay else 0
     out = data.get("out-data") if isinstance(data.get("out-data"), str) else ""
     code = data.get("exitcode") if type(data.get("exitcode")) is int else -1
     parsed = _parse(profile, code, out[:MAX_OUTPUT])

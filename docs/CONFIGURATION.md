@@ -56,7 +56,9 @@ Guest-agent diagnostics (`proxmox_guest_check`) are governed by one central
 environment policy, not per guest: `HOMELAB_QGA_PROFILES` lists the enabled
 profiles (empty, the default, disables them; an unknown entry disables all).
 The guest agent runs commands as root inside the guest, so enabling a profile
-is an owner trust decision. `proxmox_guest_info` needs no policy: it uses only
+is an owner trust decision. `journal_tail` carries the most risk: its
+redaction is best-effort pattern matching, so enable it only where logs are
+known not to carry secrets. `proxmox_guest_info` needs no policy: it uses only
 fixed read endpoints of the agent.
 
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
