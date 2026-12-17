@@ -14,7 +14,7 @@ Discover configured aliases with list_servers, identity with ssh_check. Prefer M
 
 CUP local/null explicitly maps to the configured Cup control host; named agents to configured hosts. Do not reinterpret explicit scan location without evidence. Coolify display names may differ from SSH aliases (observed paas-2 vs paas-2); verify stable identity, not spelling. Image equality alone is not service identity. Report source and freshness, not stale inventory as current fact.
 
-## Central infrastructure snapshot (v0.10.4)
+## Central infrastructure snapshot
 
 Use infra_inventory summary first. If absent or stale, run infra_refresh once, then use paginated sections. The snapshot has a 300-second TTL measured from collection start. Partial sources are explicit; missing rows do not establish absence. For frequent infrastructure/health monitoring use infra_refresh(refresh_cup=false). It collects configured hosts with fixed concurrency and reads only CUP's last scan, never initiating a registry scan. The default true preserves the old combined behavior. Use cup_list_updates for the dedicated fresh update scan. infrastructure_status measures non-CUP collection coverage separately from overall status. cup_freshness exposes original last_updated, read observed_at, independent 24-hour age and stale flag, scan_mode and refresh_confirmed; cached evidence never authorizes updates. Stale or unavailable scan means unknown update status, not up-to-date. Snapshot TTL remains 300 seconds. No automatic refresh loops.
 

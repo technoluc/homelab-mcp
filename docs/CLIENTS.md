@@ -117,7 +117,7 @@ the decision:
 | ChatGPT (clientInfo or `openai/*` request metadata) | the model shows the card and ends its turn (no `job_wait` loop, since 0.12.5); the card itself sends one `ui/message` (MCP Apps bridge) or `sendFollowUpMessage` (legacy bridge) after the action ends, also after a reject (`rejected_nothing_ran`); claimed once via `job_notification_claim`, never re-executed. That report turn is the only one that continues the task, so no parallel turns prepare follow-up cards. If the owner unticks the option, they ask for the result themselves | `true` (ticked, next to the buttons) |
 | Codex, Claude Code without widget | owner web review link + `job_wait`; no widget, no chat report request | not applicable |
 
-Control Center and Service Manager (decision 0.12.4): the buttons inside these widgets
+Control Center and Service Manager: the buttons inside these widgets
 call widget-only tools (`ui.visibility: ["app"]`); a model cannot press them and no extra
 model tool is added, because each has a read-only model equivalent (see the runtime
 skill's tool-selection table). Opening the view is model-callable; using it is a human step.
