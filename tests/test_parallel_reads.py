@@ -67,3 +67,66 @@ class ParallelReadsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InfraHostObservationTests(unittest.TestCase):
+    """v0.15 E2c: per-host infra reads; identical to the sequential form apart from timestamps."""
+
+    def fakes(self, delay=0.0, docker_ok=True, fail=None):
+        from unittest.mock import patch
+        import infra_ops
+        def mk(name, value):
+            def fn(*_a):
+                time.sleep(delay)
+                if fail == name:
+                    raise OSError("synthetic")
+                return value
+            return fn
+        if docker_ok:
+            docker = mk("docker", {"items": [{"id": "c" * 64}]})
+        else:
+            def docker(*_a):
+                time.sleep(delay)
+                raise RuntimeError("Docker inventory unavailable")
+        return [patch.object(infra_ops, "docker_inventory", docker),
+                patch.object(infra_ops, "image_inventory", mk("images", {"items": ["img"]})),
+                patch.object(infra_ops, "network_inventory", mk("networks", {"items": ["net"]})),
+                patch.object(infra_ops, "swarm_inventory", mk("swarm", {"state": "inactive"})),
+                patch.object(infra_ops, "mount_inventory", mk("mounts", {"hostname": "h", "addresses": []})),
+                patch.object(infra_ops, "proxy_inventory", mk("proxy", {"routers": []})),
+                patch.object(infra_ops, "systemd_inventory", mk("systemd", {"items": []}))]
+
+    @staticmethod
+    def strip(obs):
+        return {k: {kk: vv for kk, vv in v.items() if kk not in ("started_at", "observed_at")} for k, v in obs.items()}
+
+    def run_both(self, **kw):
+        import contextlib
+        from unittest.mock import patch
+        import infra_ops
+        with contextlib.ExitStack() as stack:
+            for p in self.fakes(**kw):
+                stack.enter_context(p)
+            parallel = infra_ops.host_observations("node-b")
+            with patch.object(diagnostics, "read_parallel", lambda calls, max_workers=4: {k: f() for k, f in calls.items()}):
+                sequential = infra_ops.host_observations("node-b")
+        return parallel, sequential
+
+    def test_identical_to_sequential_including_failures(self):
+        for kw in ({}, {"docker_ok": False}, {"fail": "proxy"}, {"fail": "images"}):
+            with self.subTest(**kw):
+                parallel, sequential = self.run_both(**kw)
+                self.assertEqual(list(parallel), list(sequential))
+                self.assertEqual(self.strip(parallel), self.strip(sequential))
+
+    def test_independent_reads_overlap_the_docker_chain(self):
+        import contextlib
+        import infra_ops
+        with contextlib.ExitStack() as stack:
+            for p in self.fakes(delay=0.05):
+                stack.enter_context(p)
+            started = time.monotonic()
+            infra_ops.host_observations("node-b")
+            elapsed = time.monotonic() - started
+        # Sequential: 7 reads x 50 ms = 350 ms; parallel: the 3-read Docker chain, about 150 ms.
+        self.assertLess(elapsed, 0.28)

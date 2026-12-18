@@ -512,14 +512,25 @@ def network_inventory(host,rows):
             "absent_ids":sorted(valid-seen),"errors":[] if len(valid)==len(ids) else ["network_reference_identity_invalid"]}
 
 def host_observations(host):
-    docker=source("docker.inspect",lambda:docker_inventory(host))
-    images=source("docker.image.inspect",lambda:image_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.image.inspect","status":"unknown","reason":"Docker inventory unavailable","started_at":int(time.time()),"observed_at":int(time.time())}
-    networks=source("docker.network.ls",lambda:network_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.network.ls","status":"unknown","reason":"Docker inventory unavailable"}
+    """One host's observations. The Docker chain (containers -> images -> networks) depends on its own
+    first read; swarm, mounts, proxy and systemd are independent reads and run beside it (v0.15 E2c,
+    bounded per host, sequential inside an approved job). source() never raises, so values, keys and
+    error reporting equal the sequential form; only timestamps differ."""
+    def docker_chain():
+        docker=source("docker.inspect",lambda:docker_inventory(host))
+        images=source("docker.image.inspect",lambda:image_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.image.inspect","status":"unknown","reason":"Docker inventory unavailable","started_at":int(time.time()),"observed_at":int(time.time())}
+        networks=source("docker.network.ls",lambda:network_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.network.ls","status":"unknown","reason":"Docker inventory unavailable"}
+        return docker,images,networks
+    r=diagnostics.read_parallel({
+        "docker":docker_chain,
+        "swarm":lambda:source("docker.swarm.manager_projection",lambda:swarm_inventory(host)),
+        "mounts":lambda:source("linux.mountinfo+fstab",lambda:mount_inventory(host)),
+        "proxy":lambda:source("traefik.projected_config",lambda:proxy_inventory(host)),
+        "systemd":lambda:source("systemd.list_units",lambda:systemd_inventory(host)),
+    },max_workers=4)
+    docker,images,networks=r["docker"]
     return {"docker":docker,"images":images,"networks":networks,
-            "swarm":source("docker.swarm.manager_projection",lambda:swarm_inventory(host)),
-            "mounts":source("linux.mountinfo+fstab",lambda:mount_inventory(host)),
-            "proxy":source("traefik.projected_config",lambda:proxy_inventory(host)),
-            "systemd":source("systemd.list_units",lambda:systemd_inventory(host))}
+            "swarm":r["swarm"],"mounts":r["mounts"],"proxy":r["proxy"],"systemd":r["systemd"]}
 
 def within(p,base):
     return p==base or p.startswith(base.rstrip("/")+"/")
