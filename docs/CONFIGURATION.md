@@ -58,8 +58,14 @@ profiles (empty, the default, disables them; an unknown entry disables all).
 The guest agent runs commands as root inside the guest, so enabling a profile
 is an owner trust decision. `journal_tail` carries the most risk: its
 redaction is best-effort pattern matching, so enable it only where logs are
-known not to carry secrets. `proxmox_guest_info` needs no policy: it uses only
-fixed read endpoints of the agent.
+known not to carry secrets. Which guests the enabled profiles may reach is a
+second central value, `HOMELAB_QGA_TARGETS`: `configured` (the default: guests
+that are configured managed hosts, the existing authorisation), `tag:<name>`
+(guests carrying that Proxmox tag, set by the owner on the hypervisor), `all`
+(every running QEMU guest with an agent in the configured clusters) or `none`;
+anything else disables every target. The Proxmox tag `mcp-qga-deny` always
+excludes a guest. `proxmox_guest_info` needs no policy: it uses only fixed read
+endpoints of the agent.
 
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
 names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,

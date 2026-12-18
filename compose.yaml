@@ -52,6 +52,7 @@ services:
       # Central owner policy for guest-agent diagnostics (root inside QEMU guests); empty = off.
       # Comma list of failed_units,service_status,listening_ports,resources,readiness,journal_tail.
       HOMELAB_QGA_PROFILES: ${HOMELAB_QGA_PROFILES:-}
+      HOMELAB_QGA_TARGETS: ${HOMELAB_QGA_TARGETS:-configured}
       HOMELAB_ROUTINE_INDEPENDENT_PAIRS: ${HOMELAB_ROUTINE_INDEPENDENT_PAIRS:-}
       HOMELAB_OUTPUT_MIN_FREE_BYTES: ${HOMELAB_OUTPUT_MIN_FREE_BYTES:-67108864}
       HOMELAB_OUTPUT_MAX_BYTES: ${HOMELAB_OUTPUT_MAX_BYTES:-0}

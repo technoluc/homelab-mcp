@@ -37,6 +37,13 @@ def _int(v):
     return v if type(v) is int and 0 <= v < 2**63 else None
 
 
+def _tags(raw):
+    """PVE tags (owner-set on the hypervisor, not guest-reported): ';' or ',' separated."""
+    if not isinstance(raw, str):
+        return frozenset()
+    return frozenset(t.strip().lower() for t in re.split(r"[;, ]", raw)[:32] if re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", t.strip()))
+
+
 def _agent_enabled(config):
     raw = config.get("agent") if isinstance(config, dict) else None
     if raw is None:
@@ -130,7 +137,8 @@ def _resolve(cluster_slot, vmid, transport=None):
     if not _agent_enabled(cfg.get("data")):
         return {**base, "status": "agent_not_enabled"}
 
-    return {"c": c, "base": base, "prefix": prefix}
+    raw = next((r for r in listed["rows"] if isinstance(r, dict) and r.get("vmid") == vmid), {})
+    return {"c": c, "base": base, "prefix": prefix, "guest": guest, "tags": _tags(raw.get("tags"))}
 
 
 def guest_info(cluster_slot, vmid, sections=None):
@@ -168,6 +176,7 @@ def guest_info(cluster_slot, vmid, sections=None):
 # The guest agent runs commands as root inside the guest, so enabling it is an owner
 # trust decision; root SSH to the hypervisor does not imply it. No per-guest config.
 import os
+import threading
 
 import core
 
@@ -177,6 +186,7 @@ UNIT = re.compile(r"[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.(?:service|socket|timer
 POLL_SECONDS = 0.5
 POLL_TIMEOUT = 10
 DEADLINE_SECONDS = 20
+TOTAL_SECONDS = 45  # whole call: preconditions, start and polling
 MAX_OUTPUT = 64 * 1024
 MAX_JOURNAL_BYTES = 16 * 1024
 _TOKENISH = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
@@ -184,6 +194,60 @@ _TOKENISH = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Z
 # key=value / "key":"value" / header forms, including prefixed names (DB_PASSWORD, PGPASSWORD, X-Api-Key, Cookie).
 _KEYED = re.compile(r"""(?i)(["']?[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|auth(?:orization)?|cookie|session)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)""")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
+
+
+TARGETS_ENV = "HOMELAB_QGA_TARGETS"
+DENY_TAG = "mcp-qga-deny"
+LINGER_SECONDS = 300
+_INFLIGHT = {}
+_INFLIGHT_LOCK = threading.Lock()
+
+
+def target_policy():
+    """Which guests the enabled profiles may reach. One central value, no per-guest list:
+    configured (default)  guests that are configured managed hosts (existing authorisation)
+    tag:<name>            guests carrying that Proxmox tag (set by the owner on the hypervisor)
+    all                   every running QEMU guest with an enabled agent in the configured clusters
+    none                  nothing
+    Anything else disables every target. The Proxmox tag mcp-qga-deny always excludes a guest."""
+    raw = os.getenv(TARGETS_ENV, "configured").strip().lower()
+    if raw in ("configured", "all", "none"):
+        return raw
+    m = re.fullmatch(r"tag:([a-z0-9_.+-]{1,64})", raw)
+    return ("tag", m.group(1)) if m and m.group(1) != DENY_TAG else "none"
+
+
+def target_allowed(resolved):
+    policy = target_policy()
+    tags, guest = resolved.get("tags", frozenset()), resolved.get("guest") or {}
+    if DENY_TAG in tags or policy == "none":
+        return False
+    if policy == "all":
+        return True
+    if policy == "configured":
+        return guest.get("host_candidate") is not None
+    return policy[1] in tags
+
+
+def _claim(key):
+    """One guest-agent command per guest at a time, also after an unresolved timeout."""
+    with _INFLIGHT_LOCK:
+        entry = _INFLIGHT.get(key)
+        if entry and entry["until"] < time.monotonic():
+            _INFLIGHT.pop(key, None)
+            entry = None
+        if entry:
+            return entry
+        _INFLIGHT[key] = {"state": "running", "pid": None, "until": time.monotonic() + LINGER_SECONDS}
+        return None
+
+
+def _release(key, keep=None):
+    with _INFLIGHT_LOCK:
+        if keep:
+            _INFLIGHT[key] = {**keep, "until": time.monotonic() + LINGER_SECONDS}
+        else:
+            _INFLIGHT.pop(key, None)
 
 
 def enabled_profiles():
@@ -266,6 +330,16 @@ def _parse(profile, code, out):
     raise ValueError(profile)
 
 
+def _status_args(resolved, pid):
+    return proxmox_ops.pvesh_args("GET", resolved["prefix"] + "/agent/exec-status?pid=" + str(pid))
+
+
+def _exited(c, resolved, pid):
+    r = proxmox_ops._pvesh(c, _status_args(resolved, pid), timeout=POLL_TIMEOUT)
+    data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
+    return r["status"] == "partial" or (data is not None and data.get("exited") in (1, True))
+
+
 def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
     if profile not in PROFILES:
         raise ValueError("unknown profile")
@@ -276,34 +350,56 @@ def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
         return {"cluster_slot": cluster_slot, "vmid": vmid, "profile": profile, "status": "policy_disabled",
                 "note": "Guest-agent diagnostics run as root inside the guest. The owner enables profiles centrally ("
                         + POLICY_ENV + "); nothing was sent to the guest."}
+    started_at = time.monotonic()
     resolved = _resolve(cluster_slot, vmid, transport="ssh")
     if "status" in resolved:
         return {**resolved, "profile": profile}
     c, base = resolved["c"], {**resolved["base"], "profile": profile}
+    if not target_allowed(resolved):
+        return {**base, "status": "target_not_authorized",
+                "note": "This guest is outside the central target policy (" + TARGETS_ENV + "; Proxmox tag "
+                        + DENY_TAG + " always excludes). Nothing was sent to the guest."}
+    key = (cluster_slot, vmid)
+    prior = _claim(key)
+    if prior and prior.get("state") == "timeout" and prior.get("pid") is not None and _exited(c, resolved, prior["pid"]):
+        _release(key)
+        prior = _claim(key)
+    if prior:
+        return {**base, "status": "busy", "reason": {"timeout": "previous_command_may_still_run",
+                                                     "start_uncertain": "previous_start_outcome_unknown"}.get(prior.get("state"), "command_in_progress"),
+                "note": "One guest-agent command per guest at a time; nothing new was started. Try again later; never repeat automatically."}
+    keep = None
     try:
-        started = proxmox_ops.qga_exec(c, base["node"], vmid, argv)
-    except ValueError:
-        return {**base, "status": "unsupported_target", "reason": "node or command outside the fixed shapes"}
-    pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
-    if type(pid) is not int or pid < 0:
-        return {**base, "status": "agent_not_responding" if started["status"] != "ok" else "unknown", "reason": started.get("reason")}
-    deadline = time.monotonic() + DEADLINE_SECONDS
-    status_args = proxmox_ops.pvesh_args("GET", resolved["prefix"] + "/agent/exec-status?pid=" + str(pid))
-    delay = POLL_SECONDS
-    while True:
-        r = proxmox_ops._pvesh(c, status_args, timeout=POLL_TIMEOUT)
-        if r["status"] == "partial":
-            # The agent drops a finished exec status once read: report, never re-poll or re-run.
-            return {**base, "status": "partial", "reason": "response_size_limit", "trust": "guest_reported_untrusted",
-                    "note": "The command finished but its output exceeded the transport limit; use fewer lines."}
-        data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
-        if data is not None and data.get("exited") in (1, True):
-            break
-        if time.monotonic() >= deadline:
-            return {**base, "status": "timeout", "trust": "guest_reported_untrusted",
-                    "note": "No result within the deadline; the read-only command may still be running in the guest. Not retried."}
-        time.sleep(delay)
-        delay = min(delay * 2, 2) if delay else 0
+        try:
+            started = proxmox_ops.qga_exec(c, base["node"], vmid, argv)
+        except ValueError:
+            return {**base, "status": "unsupported_target", "reason": "node or command outside the fixed shapes"}
+        if started["status"] == "unknown" and started.get("reason") == "start_outcome_unknown":
+            keep = {"state": "start_uncertain", "pid": None}
+            return {**base, "status": "start_uncertain", "trust": "guest_reported_untrusted",
+                    "note": "The connection ended while starting; the read-only command may or may not run. Not retried; this guest is blocked for new commands for a few minutes."}
+        pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
+        if type(pid) is not int or pid < 0:
+            return {**base, "status": "agent_not_responding" if started["status"] != "ok" else "unknown", "reason": started.get("reason")}
+        deadline = min(time.monotonic() + DEADLINE_SECONDS, started_at + TOTAL_SECONDS)
+        delay = POLL_SECONDS
+        while True:
+            r = proxmox_ops._pvesh(c, _status_args(resolved, pid), timeout=max(1, min(POLL_TIMEOUT, int(deadline - time.monotonic()) + 1)))
+            if r["status"] == "partial":
+                # The agent drops a finished exec status once read: report, never re-poll or re-run.
+                return {**base, "status": "partial", "reason": "response_size_limit", "trust": "guest_reported_untrusted",
+                        "note": "The command finished but its output exceeded the transport limit; use fewer lines."}
+            data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
+            if data is not None and data.get("exited") in (1, True):
+                break
+            if time.monotonic() >= deadline:
+                keep = {"state": "timeout", "pid": pid}
+                return {**base, "status": "timeout", "trust": "guest_reported_untrusted",
+                        "note": "No result within the deadline; the read-only command may still be running in the guest. Not retried; the next request for this guest first checks whether it ended."}
+            time.sleep(delay)
+            delay = min(delay * 2, 2) if delay else 0
+    finally:
+        _release(key, keep)
     out = data.get("out-data") if isinstance(data.get("out-data"), str) else ""
     code = data.get("exitcode") if type(data.get("exitcode")) is int else -1
     parsed = _parse(profile, code, out[:MAX_OUTPUT])

@@ -151,17 +151,29 @@ def ssh_request(c,method,path):
 @performance_ops.measured('api','proxmox_ssh')
 def qga_exec(c,node,vmid,argv):
     """Start one allowlisted guest-agent command (see QGA_EXEC)."""
-    return _pvesh(c,qga_exec_args(node,vmid,argv))
+    # Never fail over: a dropped connection after the start may leave the command running,
+    # and a second node would start it again. Ambiguous outcomes are reported as unknown.
+    return _pvesh(c,qga_exec_args(node,vmid,argv),failover=False)
 
-def _pvesh(c,args,timeout=30):
-    """Run one allowlisted pvesh argv on the configured node (failover to the others).
-    Refuses any argv that is not a fixed read (pvesh_args) or an allowlisted guest exec."""
+# ssh messages that prove the connection was never established (nothing was started)
+_NOT_STARTED=("host key","permission denied","connection refused","no route to host","could not resolve","network is unreachable","connection timed out during banner")
+
+def _pvesh(c,args,timeout=30,failover=True):
+    """Run one allowlisted pvesh argv on the configured node (failover to the others for reads).
+    Refuses any argv that is not a fixed read (pvesh_args) or an allowlisted guest exec.
+    failover=False (guest exec): only the configured node; a timeout or a dropped
+    connection returns status unknown (the command may have started), never a retry."""
     import core
     if not _allowed_pvesh(args): raise ValueError("unsupported_pvesh_call")
     last={"status":"failed","reason":"ssh_unreachable"}
-    for node in [c["node"]]+[n for n in c.get("nodes",[]) if n!=c["node"]]:
+    nodes=[c["node"]]+([n for n in c.get("nodes",[]) if n!=c["node"]] if failover else [])
+    for node in nodes:
         r=core.run(node,args,timeout=timeout)
         code=r.get("exit_code")
+        if not failover and code in (124,255):
+            out=str(r.get("output") or "").lower()
+            if code==124 or not any(m in out for m in _NOT_STARTED):
+                return {"status":"unknown","reason":"start_outcome_unknown","node":node}
         if code==255:
             out=str(r.get("output") or "").lower()
             last={"status":"failed","reason":"ssh_host_key_unknown" if "host key" in out else "ssh_key_not_authorized" if "permission denied" in out else "ssh_unreachable","node":node}

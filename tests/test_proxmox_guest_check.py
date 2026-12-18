@@ -22,20 +22,23 @@ JOURNAL = ("2026-12-17T10:00:00+0000 node-c app[1]: starting\n"
 
 class Guest:
     """Fake pvesh behind the existing allowlist: records argv, returns scripted exec results."""
-    def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running", truncated=False):
+    def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running", truncated=False,
+                 guest=None, create=None):
         self.out, self.code, self.exited, self.polls, self.config, self.state = out, code, exited, polls, config, state
-        self.truncated = truncated
+        self.truncated, self.guest, self.create = truncated, guest or {}, create
         self.runs = []
 
     def run(self, host, args, timeout=30):
         self.runs.append(args)
         route = args[2]
         if args[1] == "get" and route == "/cluster/status": return self.ok(ROWS)
-        if args[1] == "get" and route == "/cluster/resources": return self.ok([{**GUEST, "status": self.state}])
+        if args[1] == "get" and route == "/cluster/resources": return self.ok([{**GUEST, "status": self.state, **self.guest}])
         if route.endswith("/config"):
             k, _, v = self.config.partition(": ")
             return self.ok({k: v} if self.config else {})
-        if args[1] == "create" and route.endswith("/agent/exec"): return self.ok({"pid": 4242})
+        if args[1] == "create" and route.endswith("/agent/exec"):
+            self.exec_hosts = getattr(self, "exec_hosts", []) + [host]
+            return self.create if self.create is not None else self.ok({"pid": 4242})
         if route.endswith("/agent/exec-status"):
             self.polls -= 1
             done = self.exited and self.polls <= 0
@@ -51,8 +54,10 @@ class Guest:
         return [a for a in self.runs if a[1] == "create"]
 
 
-def check(guest, profile, policy="failed_units,service_status,listening_ports,resources,readiness", **kw):
-    env = {**SSH_CFG, "HOMELAB_QGA_PROFILES": policy}
+def check(guest, profile, policy="failed_units,service_status,listening_ports,resources,readiness", targets=None, keep=False, **kw):
+    env = {**SSH_CFG, "HOMELAB_QGA_PROFILES": policy, **({"HOMELAB_QGA_TARGETS": targets} if targets is not None else {})}
+    if not keep:
+        g._INFLIGHT.clear()
     with patch.dict(p.os.environ, env, clear=True), patch("core.run", side_effect=guest.run), \
          patch.object(g, "POLL_SECONDS", 0):
         return g.guest_check("1", 118, profile, **kw)
@@ -209,6 +214,92 @@ class ReviewFixTests(unittest.TestCase):
         for section, data in (("agent", {"result": ["x"]}), ("hostname", {"result": "x"}),
                               ("network", {"result": [{"name": "eth0", "ip-addresses": {"a": 1}}]})):
             g._project(section, data)
+
+
+
+class TargetPolicyTests(unittest.TestCase):
+    def test_default_reuses_existing_authorisation_configured_hosts_only(self):
+        self.assertEqual(check(Guest(), "failed_units")["status"], "ok")  # 118 node-c is a configured host
+        stranger = Guest(guest={"name": "lab-unlisted"})
+        self.assertEqual(check(stranger, "failed_units")["status"], "target_not_authorized")
+        self.assertEqual(stranger.execs(), [])
+
+    def test_tag_selector_and_deny_tag(self):
+        tagged = Guest(guest={"name": "lab-unlisted", "tags": "web;mcp-diag"})
+        self.assertEqual(check(tagged, "failed_units", targets="tag:mcp-diag")["status"], "ok")
+        self.assertEqual(check(Guest(guest={"name": "lab-unlisted", "tags": "web"}), "failed_units", targets="tag:mcp-diag")["status"],
+                         "target_not_authorized")
+        denied = Guest(guest={"tags": "mcp-qga-deny"})
+        for targets in ("configured", "all", "tag:mcp-qga-deny"):
+            self.assertEqual(check(denied, "failed_units", targets=targets)["status"], "target_not_authorized", targets)
+        self.assertEqual(denied.execs(), [])
+
+    def test_all_none_and_unknown_policy(self):
+        self.assertEqual(check(Guest(guest={"name": "lab-unlisted"}), "failed_units", targets="all")["status"], "ok")
+        for targets in ("none", "everything", "tag:", "tag:Bad Tag", "configured,all"):
+            self.assertEqual(check(Guest(), "failed_units", targets=targets)["status"], "target_not_authorized", targets)
+
+    def test_tags_are_hypervisor_config_not_guest_data(self):
+        self.assertEqual(g._tags("a;B, c"), frozenset({"a", "b", "c"}))
+        self.assertEqual(g._tags(["mcp-diag"]), frozenset())
+        self.assertEqual(g._tags("bad tag!;ok"), frozenset({"bad", "ok"}))  # "tag!" is dropped
+
+
+class DuplicateExecutionTests(unittest.TestCase):
+    def test_concurrent_request_for_the_same_guest_starts_nothing(self):
+        g._INFLIGHT.clear()
+        g._claim(("1", 118))
+        guest = Guest()
+        r = check(guest, "failed_units", keep=True)
+        self.assertEqual((r["status"], r["reason"]), ("busy", "command_in_progress"))
+        self.assertEqual(guest.execs(), [])
+        g._INFLIGHT.clear()
+
+    def test_after_timeout_the_next_call_checks_the_old_command_first(self):
+        guest = Guest(exited=False)
+        with patch.object(g, "DEADLINE_SECONDS", 0):
+            self.assertEqual(check(guest, "failed_units")["status"], "timeout")
+        still = Guest(exited=False)
+        r = check(still, "failed_units", keep=True)
+        self.assertEqual((r["status"], r["reason"]), ("busy", "previous_command_may_still_run"))
+        self.assertEqual(still.execs(), [])
+        ended = Guest()
+        self.assertEqual(check(ended, "failed_units", keep=True)["status"], "ok")
+        self.assertEqual(len(ended.execs()), 1)
+
+    def test_uncertain_start_is_not_retried_not_failed_over_and_blocks(self):
+        for create in ({"exit_code": 124, "output": "SSH timeout; remote outcome may be unknown"},
+                       {"exit_code": 255, "output": "Connection to hv-4 closed by remote host."}):
+            guest = Guest(create=create)
+            r = check(guest, "failed_units")
+            self.assertEqual(r["status"], "start_uncertain")
+            self.assertEqual(len(guest.exec_hosts), 1)  # configured node only, no second node
+            again = Guest()
+            self.assertEqual(check(again, "failed_units", keep=True)["reason"], "previous_start_outcome_unknown")
+            self.assertEqual(again.execs(), [])
+
+    def test_connection_never_established_is_a_clean_failure(self):
+        guest = Guest(create={"exit_code": 255, "output": "ssh: connect to host hv-4 port 22: Connection refused"})
+        r = check(guest, "failed_units")
+        self.assertEqual(r["status"], "agent_not_responding")
+        self.assertEqual(len(guest.exec_hosts), 1)
+        self.assertEqual(check(Guest(), "failed_units", keep=True)["status"], "ok")  # not blocked
+
+    def test_reads_still_fail_over(self):
+        calls = []
+        def run(host, args, timeout=30):
+            calls.append(host)
+            return {"exit_code": 255, "output": "closed"} if host == "hv-4" else Guest.ok([])
+        c = {"node": "hv-4", "nodes": ["hv-4", "hv-2"]}
+        with patch("core.run", side_effect=run):
+            self.assertEqual(p._pvesh(c, p.pvesh_args("GET", "/api2/json/cluster/status"))["status"], "ok")
+        self.assertEqual(calls, ["hv-4", "hv-2"])
+
+    def test_total_deadline_bounds_the_whole_call(self):
+        guest = Guest(exited=False)
+        with patch.object(g, "TOTAL_SECONDS", 0):
+            self.assertEqual(check(guest, "failed_units")["status"], "timeout")
+        self.assertEqual(len(guest.execs()), 1)
 
 
 if __name__ == "__main__":
