@@ -79,7 +79,7 @@ def prepare(cluster_slot, vmid, unit, operation='restart'):
     resolved = _resolve_allowed(cluster_slot, vmid)
     b = resolved['base']
     target = {'slot': cluster_slot, 'vmid': vmid, 'node': b['node'], 'name': b['name']}
-    plan = {'target': target, 'unit': unit, 'operation': operation}
+    plan = {'target': target, 'unit': unit, 'operation': operation, 'instance': resolved.get('instance')}
     action_id = secrets.token_urlsafe(24)
     expires = int(time.time()) + 600
     with core.transaction() as db:
@@ -129,8 +129,9 @@ def execute(action_id, plan):
     except ValueError:
         return result(1, 'Gast, beleid of dienst kon bij uitvoering niet opnieuw worden bevestigd.', 'blocked_preflight')
     b = resolved['base']
-    if (b['node'], b['name']) != (t['node'], t['name']):
-        return result(1, 'De gast is verplaatst of hernoemd sinds goedkeuring.', 'blocked_scope_changed')
+    # Identity, not placement: a migration keeps the instance; a clone, restore, rollback or reused VMID does not.
+    if b['name'] != t['name'] or not plan.get('instance') or resolved.get('instance') != plan['instance']:
+        return result(1, 'De gast is vervangen, teruggezet of hernoemd sinds goedkeuring (andere instance-identiteit).', 'blocked_scope_changed')
     key = (t['slot'], t['vmid'])
     prior = pg.acquire(resolved, key, owner=KIND)
     if prior:

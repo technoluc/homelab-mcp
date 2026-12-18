@@ -139,7 +139,7 @@ class OnboardingTests(Base):
         self.assertIn(a['target']['fingerprint'], a['script'])
         self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (no sudo)')
         self.assertEqual(self.keys(), [])
-        self.assertEqual([r[3:-2][1::2] for r in guest.execs()], [['cat', '/etc/ssh/ssh_host_ed25519_key.pub']])
+        self.assertEqual([r[3:-2][1::2] for r in guest.runs if r[1] == 'create'], [['cat', '/etc/ssh/ssh_host_ed25519_key.pub']])
         self.assertEqual(ob.registered(), [])
 
     def test_one_card_installs_pins_proves_and_registers(self):

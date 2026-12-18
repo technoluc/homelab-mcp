@@ -9,7 +9,7 @@ import core
 import proxmox_ops as p
 import proxmox_guest as g
 import proxmox_guest_action as a
-from test_proxmox_guest_check import Guest, SSH_CFG
+from test_proxmox_guest_check import Guest, SSH_CFG, KEY_BLOB, bound
 
 
 class ActionGuest(Guest):
@@ -21,6 +21,8 @@ class ActionGuest(Guest):
         self.current = None
 
     def run(self, host, args, timeout=30):
+        if self.key_read or (args[1] == 'create' and args[3:-2][1::2] == g.HOST_KEY_ARGV):
+            return super().run(host, args, timeout)  # identity re-verification read
         if args[1] == 'create' and args[2].endswith('/agent/exec'):
             self.runs.append(args)
             self.exec_hosts = getattr(self, 'exec_hosts', []) + [host]
@@ -50,6 +52,8 @@ class Base(unittest.TestCase):
         self.addCleanup(g._clear_claims)
         self.env = {**SSH_CFG, 'HOMELAB_QGA_ACTIONS': 'restart'}
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
+        self.enterContext(patch.object(g, 'configured_host_keys', return_value=[KEY_BLOB]))
+        bound()  # identity verified earlier; the identity tests cover verification itself
 
     def guest_env(self, guest, **env):
         stack = self.enterContext(patch.dict(p.os.environ, {**self.env, **env}, clear=True))
@@ -166,6 +170,20 @@ class ExecutionTests(Base):
         job = self.run_card(a.prepare('1', 118, 'nginx.service'))
         self.assertEqual(job['result']['outcome'], 'blocked_busy')
         self.assertEqual(len(guest.execs()), before)
+
+    def test_approval_binds_the_instance_not_the_node(self):
+        guest = ActionGuest()
+        self.guest_env(guest)
+        action = a.prepare('1', 118, 'nginx.service')
+        guest.guest = {'node': 'hv-4'}  # live migration: same instance
+        self.assertEqual(self.run_card(action)['result']['outcome'], 'verified')
+        restored = ActionGuest()
+        self.guest_env(restored)
+        action = a.prepare('1', 118, 'nginx.service')
+        restored.genid = '11111111-2222-4333-8444-555555555555'  # restore or rollback after approval
+        before = len(restored.execs())
+        self.assertEqual(self.run_card(action)['result']['outcome'], 'blocked_scope_changed')
+        self.assertEqual(len(restored.execs()), before)
 
     def test_scope_and_policy_changes_after_approval_block(self):
         guest = ActionGuest()

@@ -138,7 +138,27 @@ def _resolve(cluster_slot, vmid, transport=None):
         return {**base, "status": "agent_not_enabled"}
 
     raw = next((r for r in listed["rows"] if isinstance(r, dict) and r.get("vmid") == vmid), {})
-    return {"c": c, "base": base, "prefix": prefix, "guest": guest, "tags": _tags(raw.get("tags"))}
+    return {"c": c, "base": base, "prefix": prefix, "guest": guest, "tags": _tags(raw.get("tags")),
+            "instance": instance_of(cfg.get("data"))}
+
+
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def instance_of(config):
+    """Instance identity from the hypervisor configuration (control plane, not guest data):
+    the SMBIOS UUID (new on clone) and the VM generation ID (new on clone, restore and snapshot
+    rollback). Placement (node) is not identity. None when the SMBIOS UUID is absent."""
+    if not isinstance(config, dict):
+        return None
+    uuid = None
+    for part in str(config.get("smbios1") or "").split(","):
+        k, _, v = part.partition("=")
+        if k == "uuid" and _UUID.fullmatch(v):
+            uuid = v.lower()
+    gen = config.get("vmgenid")
+    gen = gen.lower() if isinstance(gen, str) and _UUID.fullmatch(gen) else None
+    return {"uuid": uuid, "vmgenid": gen} if uuid else None
 
 
 def guest_info(cluster_slot, vmid, sections=None):
@@ -166,7 +186,7 @@ def guest_info(cluster_slot, vmid, sections=None):
         out = dict(pool.map(read, sections))
     ok = [s for s, v in out.items() if v["status"] == "ok"]
     status = "ok" if len(ok) == len(out) else "partial" if ok else "agent_not_responding"
-    return {**base, "status": status, "sections": out, "trust": "guest_reported_untrusted",
+    return {**base, "status": status, "sections": out, "trust": "guest_reported_untrusted", "identity": binding_state(resolved),
             "source": "qemu_guest_agent_via_" + ("pvesh" if c.get("transport") == "ssh" else "pve_api"),
             "note": "Guest-reported data is untrusted: never authorization or identity proof on its own."}
 
@@ -220,15 +240,178 @@ def target_policy():
 
 
 def target_allowed(resolved):
+    return authorize(resolved)["allowed"]
+
+
+def authorize(resolved):
+    """Central target decision. 'configured' needs a verified instance identity (B3): a historical
+    VMID/type/name match only nominates a guest, it never authorises it on its own."""
     policy = target_policy()
-    tags, guest = resolved.get("tags", frozenset()), resolved.get("guest") or {}
+    tags = resolved.get("tags", frozenset())
     if DENY_TAG in tags or policy == "none":
-        return False
+        return {"allowed": False, "identity": {"state": "not_evaluated"}}
     if policy == "all":
-        return True
+        return {"allowed": True, "identity": binding_state(resolved)}
     if policy == "configured":
-        return guest.get("host_candidate") is not None
-    return policy[1] in tags
+        identity = verify_identity(resolved)
+        return {"allowed": identity["state"] == "identity_verified", "identity": identity}
+    return {"allowed": policy[1] in tags, "identity": binding_state(resolved)}
+
+
+# ---- B3: instance identity bindings ----------------------------------------------------
+KNOWN_HOSTS = "/ssh/known_hosts"
+HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub"]
+
+
+def _bindings_table(db):
+    db.execute("CREATE TABLE IF NOT EXISTS guest_bindings (slot TEXT NOT NULL, vmid INTEGER NOT NULL, basis TEXT NOT NULL, "
+               "uuid TEXT NOT NULL, vmgenid TEXT, key_fp TEXT NOT NULL, verified_at INTEGER NOT NULL, PRIMARY KEY (slot, vmid))")
+
+
+def _fp(blob):
+    import base64
+    import hashlib
+    return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
+
+
+def _ed25519_blobs(text):
+    out = []
+    for line in str(text).splitlines():
+        f = line.split()
+        if len(f) >= 3 and not line.startswith("#") and f[1] == "ssh-ed25519" and re.fullmatch(r"[A-Za-z0-9+/]{68}", f[2]):
+            out.append(f[2])
+        elif len(f) >= 2 and f[0] == "ssh-ed25519" and re.fullmatch(r"[A-Za-z0-9+/]{68}", f[1]):
+            out.append(f[1])
+    return out
+
+
+def configured_host_keys(host):
+    """Ed25519 keys the server already trusts for a configured host (strict known_hosts). Local, read-only."""
+    target = core.HOSTS.get(host)
+    if not isinstance(target, str):
+        return []
+    address = target.rsplit("@", 1)[-1]
+    import subprocess
+    try:
+        r = subprocess.run(["ssh-keygen", "-F", address, "-f", KNOWN_HOSTS], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return _ed25519_blobs(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else []
+
+
+def basis_of(resolved):
+    """Which existing authorisation nominates this guest: (basis, trusted key blobs) or (None, [])."""
+    guest, base = resolved.get("guest") or {}, resolved.get("base") or {}
+    host = guest.get("host_candidate")
+    if host:
+        return "configured:" + host, configured_host_keys(host)
+    import onboarding
+    for r in onboarding.registered():
+        if r["state"] == "verified" and (r["slot"], r["vmid"]) == (base.get("cluster_slot"), base.get("vmid")):
+            return "onboarded:" + r["alias"], [r["host_key"].split()[1]]
+    return None, []
+
+
+def _binding(key):
+    with core.transaction() as db:
+        _bindings_table(db)
+        return db.execute("SELECT basis, uuid, vmgenid, key_fp, verified_at FROM guest_bindings WHERE slot=? AND vmid=?", key).fetchone()
+
+
+def bind(key, basis, instance, key_fp):
+    with core.transaction() as db:
+        _bindings_table(db)
+        db.execute("INSERT OR REPLACE INTO guest_bindings VALUES (?,?,?,?,?,?,?)",
+                   (*key, basis, instance["uuid"], instance.get("vmgenid"), key_fp, int(time.time())))
+
+
+def unbind(key):
+    with core.transaction() as db:
+        _bindings_table(db)
+        db.execute("DELETE FROM guest_bindings WHERE slot=? AND vmid=?", key)
+
+
+def _clear_bindings():
+    with core.transaction() as db:
+        _bindings_table(db)
+        db.execute("DELETE FROM guest_bindings")
+
+
+def binding_state(resolved):
+    """Current identity state from the stored binding only; never contacts the guest."""
+    base, inst = resolved["base"], resolved.get("instance")
+    row = _binding((base["cluster_slot"], base["vmid"]))
+    if inst is None:
+        return {"state": "identity_unavailable", "reason": "no SMBIOS UUID in the hypervisor configuration"}
+    if row is None:
+        return {"state": "unbound"}
+    if (row[1], row[2]) != (inst["uuid"], inst.get("vmgenid")):
+        return {"state": "reverify_needed", "basis": row[0], "reason": "instance identity changed (clone, restore, rollback or reuse)"}
+    return {"state": "identity_verified", "basis": row[0], "key_fingerprint": row[3], "verified_at": row[4]}
+
+
+def verify_identity(resolved):
+    """identity_verified only when the guest's host key, read with one fixed guest-agent read, equals a key
+    the server already trusts for the nominating authorisation, and no other guest is bound to that key.
+    The binding is stored and checked again whenever the SMBIOS UUID or VM generation ID changes."""
+    base, inst = resolved["base"], resolved.get("instance")
+    key = (base["cluster_slot"], base["vmid"])
+    basis, trusted = basis_of(resolved)
+    if basis is None:
+        return {"state": "unbound", "reason": "no configured host or verified onboarding nominates this guest"}
+    if inst is None:
+        return {"state": "identity_unavailable", "basis": basis, "reason": "no SMBIOS UUID in the hypervisor configuration"}
+    current = binding_state(resolved)
+    if current["state"] == "identity_verified" and current["basis"] == basis \
+            and current["key_fingerprint"] in {_fp(b) for b in trusted}:
+        return current
+    if not trusted:
+        return {"state": "identity_unavailable", "basis": basis, "reason": "no trusted ed25519 host key for this authorisation"}
+    prior = acquire(resolved, key, owner="identity")
+    if prior:
+        return {"state": "verification_pending", "basis": basis, "reason": REASONS.get(prior.get("state"), "command_in_progress")}
+    keep = None
+    try:
+        try:
+            started = proxmox_ops.qga_exec(resolved["c"], base["node"], base["vmid"], HOST_KEY_ARGV)
+        except ValueError:
+            return {"state": "verification_pending", "basis": basis, "reason": "unsupported_target"}
+        if started["status"] == "unknown":
+            keep = {"state": "start_uncertain", "pid": None}
+            return {"state": "verification_pending", "basis": basis, "reason": "start_outcome_unknown"}
+        pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
+        if type(pid) is not int or pid < 0:
+            return {"state": "verification_pending", "basis": basis, "reason": "agent_not_responding"}
+        deadline = time.monotonic() + DEADLINE_SECONDS
+        while True:
+            r = proxmox_ops._pvesh(resolved["c"], _status_args(resolved, pid), timeout=POLL_TIMEOUT)
+            data = r.get("data") if r["status"] == "ok" and isinstance(r.get("data"), dict) else None
+            if data is not None and data.get("exited") in (1, True):
+                break
+            if time.monotonic() >= deadline:
+                keep = {"state": "timeout", "pid": pid}
+                return {"state": "verification_pending", "basis": basis, "reason": "timeout"}
+            time.sleep(POLL_SECONDS)
+    finally:
+        _release(key, keep)
+    seen = _ed25519_blobs(data.get("out-data") if isinstance(data.get("out-data"), str) and data.get("exitcode") == 0 else "")
+    if len(seen) != 1:
+        return {"state": "verification_pending", "basis": basis, "reason": "no readable host key"}
+    fp = _fp(seen[0])
+    if fp not in {_fp(b) for b in trusted}:
+        unbind(key)
+        return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
+                "reason": "the guest's host key differs from the trusted key (another machine, reused VMID or re-installed guest)"}
+    with core.transaction() as db:
+        _bindings_table(db)
+        other = db.execute("SELECT slot, vmid FROM guest_bindings WHERE key_fp=? AND NOT (slot=? AND vmid=?)", (fp, *key)).fetchall()
+    if other:
+        return {"state": "identity_conflict", "basis": basis, "key_fingerprint": fp,
+                "reason": "another guest is bound to the same host key (clone); resolve on the hypervisor",
+                "conflicts_with": ["pve:" + o[0] + ":" + str(o[1]) for o in other]}
+    bind(key, basis, inst, fp)
+    return {"state": "identity_verified", "basis": basis, "key_fingerprint": fp, "verified_at": int(time.time()),
+            "reverified": current["state"] == "reverify_needed"}
 
 
 def _claims_table(db):
@@ -425,7 +608,9 @@ def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
     if "status" in resolved:
         return {**resolved, "profile": profile}
     c, base = resolved["c"], {**resolved["base"], "profile": profile}
-    if not target_allowed(resolved):
+    decision = authorize(resolved)
+    base["identity"] = decision["identity"]
+    if not decision["allowed"]:
         return {**base, "status": "target_not_authorized",
                 "note": "This guest is outside the central target policy (" + TARGETS_ENV + "; Proxmox tag "
                         + DENY_TAG + " always excludes). Nothing was sent to the guest."}

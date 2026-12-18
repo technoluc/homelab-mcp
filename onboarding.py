@@ -238,6 +238,8 @@ def observe(cluster_slot, vmid):
         raise ValueError('Guest is outside the central target policy (' + pg.TARGETS_ENV + ')')
     if resolved['guest'].get('host_candidate') is not None:
         raise ValueError('Guest is already a configured host; the configuration file wins')
+    if resolved.get('instance') is None:
+        raise ValueError('Guest has no SMBIOS UUID in the hypervisor configuration; its instance identity cannot be bound')
     net = proxmox_ops._request(resolved['c'], 'GET', resolved['prefix'] + '/agent/network-get-interfaces')
     if net['status'] != 'ok':
         raise ValueError('Guest agent did not report its network')
@@ -249,7 +251,7 @@ def observe(cluster_slot, vmid):
         raise ValueError('Guest has no readable ssh-ed25519 host key')
     b = resolved['base']
     return resolved, {'slot': cluster_slot, 'vmid': vmid, 'node': b['node'], 'name': b['name'], 'address': address,
-                      'host_key': key}
+                      'host_key': key, 'instance': resolved['instance']}
 
 
 def _conflicts(alias, target):
@@ -276,7 +278,7 @@ def review(action_id, plan):
     impact = ('Nieuwe SSH-toegang van de MCP-server tot deze gast, zonder sudo; intrekbaar met een eigen kaart. '
               'Controleer de vingerafdruk op de Proxmox-console als je twijfelt.')
     return {'id': action_id, 'host': t['node'], 'action': KIND, 'title': title, 'script': scope, 'impact': impact,
-            'operation': 'onboard', 'target': {**{k: v for k, v in t.items() if k != 'host_key'}, 'alias': plan['alias'],
+            'operation': 'onboard', 'target': {**{k: v for k, v in t.items() if k not in ('host_key', 'instance')}, 'alias': plan['alias'],
                                                'fingerprint': fingerprint(t['host_key'].split()[1])}}
 
 
@@ -453,6 +455,7 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
             details['tag_installed'] = True
             return result(1, 'Sleutel geïnstalleerd en bewezen, maar de registratie is intussen ingetrokken. Verwijder de regel met '
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
+        pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
         return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
     _set_state(plan['alias'], 'unverified')
@@ -485,6 +488,7 @@ def _execute_revoke(plan, result):
             return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; de sleutelregel is niet verwijderd. De server '
                              'gebruikt de gast niet meer (status revoking); bereid later opnieuw prepare_host_offboarding voor.', 'blocked_busy')
         removed = 'unconfirmed'
+    pg.unbind((t['slot'], t['vmid']))
     if removed == 'removed':
         _delete(plan['alias'])
         _sync_known_hosts()
