@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.13.2
 
+Maintenance release. No tool, schema, annotation, visibility or approval-routing change.
+
+- Release automation (E6a): a merged version bump on `main` starts the release; `release.yml` plans with exact commit, check and tag rules, waits for the protected `release` environment, publishes and verifies the image against the commit, and only then creates the tag. `housekeeping.yml` removes provably redundant CI probe branches. Deployments stay manual in Coolify and run through the existing card-bound redeploy (see `docs/RELEASING.md`).
 - OAuth: opt-in client family `openbot` for OpenBot 0.92.x as an outgoing Streamable HTTP MCP client. It allows only OpenBot's own redirects: loopback `http://127.0.0.1|localhost:<port>/mcp-auth` and `/callback`, and the fixed sign-in return pages `https://openbot.run/mcp-sign-in/web` and `/app`. Not in the default; enable it in `HOMELAB_OAUTH_CLIENTS`. The `openbot://` scheme, the vendor relay and private-address hosts stay refused. Existing families are unchanged.
 - A refused dynamic client registration logs one redacted line (error code and redirect class; no body, client name, query, credential or private address).
 - `clientInfo` names containing `openbot` get the fixed label `openbot` (text-only presentation unless the UI extension is announced).
