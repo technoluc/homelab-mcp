@@ -120,7 +120,7 @@ class ProjectedLines:
                 'projection_bytes':self.bytes,'projection_reason':self.reason}
 
 
-def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None):
+def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None):
     args=list(args)
     if host in NAS_HOSTS:
         if elevate or (args[:2]!=['sh','-c'] and args not in (['hostname'],['id'],['whoami'],['uname','-a'],['uptime'])):
@@ -139,6 +139,11 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
             raise ValueError('Invalid streamed shell invocation')
         script_input=args[2].encode('utf-8')
         args=shell_transport.stream_command(args[0],args[2],password_sudo=elevate and host in PASSWORD_HOSTS)
+    if input_data is not None:
+        # Data for a fixed program on stdin only (never argv, never audited). Not for scripts or the NAS.
+        if stream_script or host in NAS_HOSTS or not isinstance(input_data,(bytes,bytearray)):
+            raise ValueError('Invalid input data transport')
+        script_input=bytes(input_data)
     password=None
     if elevate or (args and args[0]=='docker' and docker_needs_sudo(host)):
         if host in PASSWORD_HOSTS:
@@ -241,7 +246,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
                 try: p.stdin.close()
                 except (OSError,ValueError): pass
         writer=None
-        if stream_script:
+        if stream_script or input_data is not None:
             # Include blocked transfer time in the execution timeout.
             writer=threading.Thread(target=send_input,daemon=True)
             writer.start()
@@ -261,7 +266,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         result=data.decode('utf-8','replace')
         result=redact(result)
         if timed_out: result+='\nSSH timeout; remote outcome may be unknown'
-        delivery_failed=stream_script and write_failed and not timed_out and p.returncode==0
+        delivery_failed=(stream_script or input_data is not None) and write_failed and not timed_out and p.returncode==0
         if delivery_failed: result+='\nScript input delivery unconfirmed; inspect target before retrying'
         if read_errors: result+='\nSSH output read interrupted; stored evidence may be incomplete'
         response={'exit_code':124 if timed_out else 125 if delivery_failed else p.returncode,'output':result,'truncated':truncated}
@@ -500,7 +505,7 @@ def execute_claimed(token,row):
     return status(token)
 
 @performance_ops.measured('ssh','run')
-def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None):
+def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None):
     # Record a start before execution; an interrupted operation remains visible.
     event=secrets.token_urlsafe(18)
     actual_elevation=elevate or (args and args[0]=='docker' and docker_needs_sudo(host))
@@ -520,6 +525,7 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
     try:
         kwargs={'stream_script':True} if stream_script else {}
         if projection is not None: kwargs['projection']=projection
+        if input_data is not None: kwargs['input_data']=input_data  # audit keeps only the argv digest
         result=_run(host,args,elevate=elevate,timeout=timeout,**kwargs)
     except Exception:
         with transaction() as db: db.execute("UPDATE audit SET state='unknown' WHERE id=?",(event,))
