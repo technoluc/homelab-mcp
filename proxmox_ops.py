@@ -103,10 +103,17 @@ QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
     r"ss -Hltnu",
     r"cat /proc/loadavg /proc/meminfo",
     r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager"))
+# Card-bound guest actions (proxmox_guest_action). Only qga_action builds these; qga_exec
+# and the read-only diagnostic profiles can never produce them.
+QGA_ACTION=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
+    r"systemctl restart (?!qemu-guest-agent\.service\Z)[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.service",))
 _NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
 class _Argv(list):
     """An argv built by pvesh_args or qga_exec_args; _pvesh runs nothing else."""
+
+class _ActionArgv(_Argv):
+    """A guest exec argv built by qga_exec_args(action=True) for an approved card."""
 
 def _allowed_pvesh(args):
     if not isinstance(args,_Argv): return False
@@ -115,20 +122,22 @@ def _allowed_pvesh(args):
         m=re.fullmatch(r"/nodes/([^/]+)/qemu/([0-9]{3,9})/agent/exec",args[2])
         cmd=args[3:-2]
         if not m or len(cmd)%2 or any(cmd[i]!="--command" for i in range(0,len(cmd),2)): return False
-        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2])
+        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2],action=isinstance(args,_ActionArgv))
         except ValueError: return False
     return len(args)>=5 and args[0]=="pvesh" and args[1] in ("get","create") and args[-2:]==["--output-format","json"]
 
-def qga_exec_args(node,vmid,argv):
-    """pvesh call that starts one allowlisted guest-agent command; anything else is refused."""
+def qga_exec_args(node,vmid,argv,action=False):
+    """pvesh call that starts one allowlisted guest-agent command; anything else is refused.
+    action=True (only qga_action) allows exactly the QGA_ACTION shapes instead of the read-only ones."""
     if not isinstance(node,str) or not _NODE.match(node) or type(vmid) is not int or not 100<=vmid<=999999999:
         raise ValueError("unsupported_exec_target")
+    shapes=QGA_ACTION if action is True else QGA_EXEC
     if not isinstance(argv,list) or not argv or not all(isinstance(a,str) and a and "\x00" not in a for a in argv) \
-            or not any(r.match("\x00".join(argv)) for r in QGA_EXEC):
+            or not any(r.match("\x00".join(argv)) for r in shapes):
         raise ValueError("unsupported_exec_profile")
     args=["pvesh","create","/nodes/"+node+"/qemu/"+str(vmid)+"/agent/exec"]
     for a in argv: args+=["--command",a]
-    return _Argv(args+["--output-format","json"])
+    return (_ActionArgv if action is True else _Argv)(args+["--output-format","json"])
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
 
@@ -154,6 +163,11 @@ def qga_exec(c,node,vmid,argv):
     # Never fail over: a dropped connection after the start may leave the command running,
     # and a second node would start it again. Ambiguous outcomes are reported as unknown.
     return _pvesh(c,qga_exec_args(node,vmid,argv),failover=False)
+
+@performance_ops.measured('api','proxmox_ssh')
+def qga_action(c,node,vmid,argv):
+    """Start one approved guest action (see QGA_ACTION). Same no-failover rule as qga_exec."""
+    return _pvesh(c,qga_exec_args(node,vmid,argv,action=True),failover=False)
 
 # ssh messages that prove the connection was never established (nothing was started)
 _NOT_STARTED=("host key","permission denied","connection refused","no route to host","could not resolve","network is unreachable","connection timed out during banner")

@@ -53,6 +53,8 @@ services:
       # Comma list of failed_units,service_status,listening_ports,resources,readiness,journal_tail.
       HOMELAB_QGA_PROFILES: ${HOMELAB_QGA_PROFILES:-}
       HOMELAB_QGA_TARGETS: ${HOMELAB_QGA_TARGETS:-configured}
+      # Card-bound guest service actions (restart); empty = off.
+      HOMELAB_QGA_ACTIONS: ${HOMELAB_QGA_ACTIONS:-}
       # Central owner policy for built-in secret sinks (host_credstore); empty = off.
       HOMELAB_SECRET_SINKS: ${HOMELAB_SECRET_SINKS:-}
       # Provider delivery (Cloudflare tunnel token); also needs the server-side API token file. Empty = off.

@@ -34,6 +34,7 @@
 !topology_ops.py
 !proxmox_ops.py
 !proxmox_guest.py
+!proxmox_guest_action.py
 !proxmox_power.py
 !action_intent.py
 !proxmox_provision.py

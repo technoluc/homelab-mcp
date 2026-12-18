@@ -20,6 +20,7 @@ import web_upload
 import secret_entry
 import secret_sinks
 import provider_delivery
+import proxmox_guest_action
 import prompts
 import file_ops
 import export_store
@@ -984,6 +985,12 @@ async def coolify_app_secret_status(slot_id:str,timeout:int=0)->dict:
         current=await anyio.to_thread.run_sync(secret_entry.status,slot_id)
         if current['state']!=first['state']: break
     return current
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_guest_service_action(cluster_slot:Literal['1','2'],vmid:int,unit:str,operation:Literal['restart']='restart')->ToolResult:
+    """Prepare ONE approval card to restart one systemd .service inside a running QEMU guest through the Proxmox guest agent (root in the guest). Off unless the owner enabled the action centrally (HOMELAB_QGA_ACTIONS=restart); the guest must be inside the central target policy (HOMELAB_QGA_TARGETS; tag mcp-qga-deny excludes). The guest agent unit itself is refused. At execution the guest is re-resolved, one command per guest, no node failover; the result is verified with systemctl is-active (guest-reported). A timeout or uncertain start is reported as unconfirmed and never retried. Diagnose first with proxmox_guest_check."""
+    return card(proxmox_guest_action.prepare(cluster_slot,vmid,unit,operation))
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
 @performance_ops.measured('tool')

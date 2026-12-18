@@ -67,6 +67,12 @@ anything else disables every target. The Proxmox tag `mcp-qga-deny` always
 excludes a guest. `proxmox_guest_info` needs no policy: it uses only fixed read
 endpoints of the agent.
 
+Guest service actions (`prepare_guest_service_action`) are a separate central
+switch, `HOMELAB_QGA_ACTIONS` (only `restart`; empty, the default, disables
+them; an unknown entry disables all). They reach the same guests as the target
+policy above, always need one approval card, never touch the guest agent's
+own unit and are never retried after a timeout.
+
 Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
 `HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
 template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for

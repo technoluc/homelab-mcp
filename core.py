@@ -473,6 +473,9 @@ def execute_claimed(token,row):
         elif row[2]=='provider_secret_delivery':
             from provider_delivery import execute
             result=execute(token,json.loads(row[1]))
+        elif row[2]=='qga_service_action':
+            from proxmox_guest_action import execute
+            result=execute(token,json.loads(row[1]))
         elif row[2]=='proxmox_vm_create':
             from proxmox_provision import execute
             result=execute(token,json.loads(row[1]))
@@ -695,6 +698,9 @@ def risk_for(action):
     if action.get('action')=='proxmox_vm_create': return 'wijziging / nieuwe Proxmox-VM aanmaken'
     if action.get('action')=='provider_secret_delivery':
         from provider_delivery import risk
+        return risk(action)
+    if action.get('action')=='qga_service_action':
+        from proxmox_guest_action import risk
         return risk(action)
     if action.get('action')=='container_remove': return 'change / remove one stopped container (irreversible)'
     if action.get('action') in ('start','stop','restart'):
@@ -1441,6 +1447,9 @@ def pending_approval(token):
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='provider_secret_delivery':
         from provider_delivery import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action']=='qga_service_action':
+        from proxmox_guest_action import review
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='proxmox_vm_create':
         from proxmox_provision import review
