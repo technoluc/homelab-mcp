@@ -15,9 +15,14 @@ VALUE = b'synthetic-sink-value-0123'
 DIGEST = hashlib.sha256(VALUE).hexdigest().encode()
 
 
-def write(directory, name, expect, payload):
-    return subprocess.run(['sh', '-c', ss.WRITE_SCRIPT, 'sh', str(directory), name, expect],
+def write(directory, name, expect, payload, generation=None):
+    return subprocess.run(['sh', '-c', ss.WRITE_SCRIPT, 'sh', str(directory), name, expect] + ([generation] if generation else []),
                           input=payload, capture_output=True, timeout=10)
+
+
+def gen(path):
+    st = os.stat(path)
+    return '%d:%d:%d' % (st.st_ino, int(st.st_mtime), st.st_size)
 
 
 @unittest.skipUnless(os.geteuid() == 0, 'writer checks root ownership')
@@ -47,6 +52,29 @@ class WriterScriptTests(unittest.TestCase):
         r = self.ok(expect='new', value=b'other')
         self.assertEqual((r.returncode, r.stdout.strip()), (4, b'BLOCKED_SCOPE_CHANGED'))
         self.assertEqual((self.d / 'svc.token').read_bytes(), VALUE)
+
+    def test_replace_only_the_generation_the_authorisation_saw(self):
+        self.ok()
+        seen = gen(self.d / 'svc.token')
+        self.ok(expect='replace', value=b'changed-by-someone-else')  # the file changed after the link was made
+        r = write(self.d, 'svc.token', 'replace', hashlib.sha256(b'late').hexdigest().encode() + b'\nlate', seen)
+        self.assertEqual((r.returncode, r.stdout.strip()), (4, b'BLOCKED_SCOPE_CHANGED'))
+        self.assertEqual((self.d / 'svc.token').read_bytes(), b'changed-by-someone-else')
+        now = gen(self.d / 'svc.token')
+        r = write(self.d, 'svc.token', 'replace', hashlib.sha256(b'fresh').hexdigest().encode() + b'\nfresh', now)
+        self.assertEqual(r.stdout.strip(), b'STORED_VERIFIED')
+
+    def test_interrupted_temp_files_are_removed_later(self):
+        self.ok()
+        stale = self.d / '.mcp-sink.AbC123'
+        stale.write_bytes(b'left by a killed writer')
+        old = __import__('time').time() - 3600
+        os.utime(stale, (old, old))
+        fresh = self.d / '.mcp-sink.Fresh1'
+        fresh.write_bytes(b'a writer that may still run')
+        self.ok(expect='replace', value=b'next')
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())  # never touch a temp file a running writer may own
 
     def test_hash_mismatch_never_replaces(self):
         self.ok()
@@ -89,7 +117,7 @@ class WriterScriptTests(unittest.TestCase):
         probe = lambda n: subprocess.run(['sh', '-c', ss.PROBE_SCRIPT, 'sh', str(self.d), n], capture_output=True).stdout.strip()
         self.assertEqual(probe('svc.token'), b'ABSENT')
         self.ok()
-        self.assertEqual(probe('svc.token'), b'PRESENT')
+        self.assertEqual(probe('svc.token'), b'PRESENT ' + gen(self.d / 'svc.token').encode())  # metadata, never content
         (self.d / 'l').symlink_to(self.d / 'svc.token')
         self.assertEqual(probe('l'), b'REFUSED_TARGET')
 
@@ -143,6 +171,36 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.calls[1]['input'], DIGEST + b'\n' + VALUE)
         self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'raced', 'new'), 'blocked_scope_changed')
         self.assertEqual((self.d / 'svc.token').read_bytes(), VALUE)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'writer checks root ownership')
+    def test_concurrent_writer_and_stale_generation_are_blocked(self):
+        self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', VALUE, 'new'), 'stored_verified')
+        seen = ss.probe_state('host_credstore', 'node-b', 'svc.token')
+        self.assertEqual(seen['generation'], gen(self.d / 'svc.token'))
+        self.assertTrue(ss._lease('node-b', str(self.d), 'svc.token'))  # another writer holds the target
+        before = len(self.calls)
+        self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'second', 'replace', seen['generation']), 'blocked_busy')
+        self.assertEqual(len(self.calls), before)  # nothing sent
+        ss._unlease('node-b', str(self.d), 'svc.token')
+        # A lease left by a stopped process (other boot) blocks until it expires, then frees itself.
+        with core.transaction() as db:
+            ss._leases(db)
+            db.execute('INSERT INTO sink_leases VALUES (?,?,?,?,?)', ('node-b', str(self.d), 'svc.token', 'previous', 1))
+        self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'second', 'replace', seen['generation']), 'stored_verified')
+        self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'third', 'replace', seen['generation']),
+                         'blocked_scope_changed')  # the authorisation saw an older file
+        self.assertEqual((self.d / 'svc.token').read_bytes(), b'second')
+        for bad in ('1:2', 'x:1:2', '1:2:3; rm -rf /'):
+            self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'v', 'replace', bad), 'refused_input')
+        self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', b'v', 'new', seen['generation']), 'refused_input')
+
+    def test_writing_slot_left_by_a_restart_becomes_outcome_unknown(self):
+        with core.transaction() as db:
+            ss.tables(db)
+            db.execute("INSERT INTO sink_slots (id,sink,host,name,existed,expires,state) VALUES (?,?,?,?,?,?,?)",
+                       ('S' * 32, 'host_credstore', 'node-b', 'svc.token', 0, 1000, 'writing'))
+        s = ss.lookup('S' * 32)
+        self.assertEqual((s['state'], s['outcome']), ('failed', 'outcome_unknown'))
 
     def test_deliver_refuses_bad_value_without_running(self):
         for value, expect in (('text', 'new'), (b'', 'new'), (b'x' * (ss.MAX_VALUE * 4 + 1), 'new'), (b'v', 'maybe')):

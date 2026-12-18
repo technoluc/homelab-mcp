@@ -44,8 +44,10 @@ SLOT_SECONDS = 600
 PATH = '/approvals/sink/'
 MAX_VALUE = 4096
 NAME = re.compile(r'[a-z0-9][a-z0-9_.-]{0,63}\Z')
-OUTCOMES = ('stored_verified', 'stored_unverified', 'blocked_scope_changed', 'refused_target', 'refused_input',
+OUTCOMES = ('stored_verified', 'stored_unverified', 'blocked_scope_changed', 'blocked_busy', 'refused_target', 'refused_input',
             'input_mismatch', 'outcome_unknown')
+GENERATION = re.compile(r'[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}\Z')  # inode:mtime:size, metadata only
+LEASE_SECONDS = 120  # longer than one write (30 s); a lease left by a stopped process blocks until then
 
 # Built-in templates. ``dir`` is fixed here; nothing about it comes from a caller.
 TEMPLATES = {
@@ -56,10 +58,13 @@ TEMPLATES = {
     },
 }
 
-# Writer: $1 dir, $2 name, $3 expectation (new|replace). stdin: sha256 hex line, then the value.
+# Writer: $1 dir, $2 name, $3 expectation (new|replace), $4 generation the authorisation saw (replace only;
+# inode:mtime:size, never content). stdin: sha256 hex line, then the value.
+# Rollback policy: none. Nothing is copied aside (no plaintext .prev); before the rename the old file is
+# untouched, after it the new file is verified; an unverified result is reported, never undone or retried.
 WRITE_SCRIPT = r'''set -u
 umask 077
-d=$1; n=$2; e=$3
+d=$1; n=$2; e=$3; g=${4:-}
 say() { echo "$1"; exit "$2"; }
 case $n in ''|.*|*/*) say REFUSED_INPUT 3;; esac
 [ "$(id -u)" = 0 ] || say REFUSED_TARGET 3
@@ -69,11 +74,13 @@ if [ ! -e "$d" ]; then mkdir -m 0700 "$d" || say REFUSED_TARGET 3; fi
 set -- $(stat -c '%u %a' "$d") ; [ "$1" = 0 ] || say REFUSED_TARGET 3
 case $2 in *[2367]?|*?[2367]) say REFUSED_TARGET 3;; esac
 t=$d/$n
+find "$d" -maxdepth 1 -type f -name '.mcp-sink.*' -mmin +10 -exec rm -f {} + 2>/dev/null
 [ -L "$t" ] && say REFUSED_TARGET 3
 if [ -e "$t" ]; then
   [ -f "$t" ] || say REFUSED_TARGET 3
   [ "$(stat -c %h "$t")" = 1 ] || say REFUSED_TARGET 3
   [ "$e" = replace ] || say BLOCKED_SCOPE_CHANGED 4
+  [ -z "$g" ] || [ "$(stat -c '%i:%Y:%s' "$t")" = "$g" ] || say BLOCKED_SCOPE_CHANGED 4
 else
   [ "$e" = new ] || say BLOCKED_SCOPE_CHANGED 4
 fi
@@ -101,7 +108,7 @@ PROBE_SCRIPT = r'''d=$1; t=$1/$2
 [ -e "$d" ] || { echo ABSENT; exit 0; }
 [ -L "$t" ] && { echo REFUSED_TARGET; exit 0; }
 [ -e "$t" ] || { echo ABSENT; exit 0; }
-[ -f "$t" ] && { echo PRESENT; exit 0; }
+[ -f "$t" ] && { echo "PRESENT $(stat -c '%i:%Y:%s' "$t")"; exit 0; }
 echo REFUSED_TARGET
 '''
 
@@ -154,35 +161,77 @@ def _word(output):
     return lines[-1] if lines else ''
 
 
-def probe(sink, host, name):
-    """Existence of one sink entry: 'present' or 'absent'. Raises when the target is unsafe or unknown."""
+def probe_state(sink, host, name):
+    """Existence and generation (inode:mtime:size, metadata only) of one sink entry.
+    Raises when the target is unsafe or unknown."""
     t = check_sink(sink)
     check_host(host)
     check_name(name)
     r = core.run(host, ['sh', '-c', PROBE_SCRIPT, 'sh', t['dir'], name], elevate=True, timeout=20)
     word = _word(r.get('output'))
-    if r.get('exit_code') == 0 and word in ('PRESENT', 'ABSENT'):
-        return word.lower()
+    if r.get('exit_code') == 0 and word == 'ABSENT':
+        return {'state': 'absent', 'generation': None}
+    parts = word.split()
+    if r.get('exit_code') == 0 and len(parts) == 2 and parts[0] == 'PRESENT' and GENERATION.fullmatch(parts[1]):
+        return {'state': 'present', 'generation': parts[1]}
     if word == 'REFUSED_TARGET':
         raise ValueError('Sink target is not a plain root-owned file location; inspect the host')
     raise ValueError('Could not read the sink target')
 
 
-def deliver(sink, host, name, value, expect):
-    """Write once and verify on the target. Returns an outcome word; never retries."""
+def probe(sink, host, name):
+    """Existence of one sink entry: 'present' or 'absent'."""
+    return probe_state(sink, host, name)['state']
+
+
+def _leases(db):
+    db.execute('CREATE TABLE IF NOT EXISTS sink_leases (host TEXT NOT NULL, dir TEXT NOT NULL, name TEXT NOT NULL, '
+               'boot TEXT NOT NULL, until REAL NOT NULL, PRIMARY KEY (host, dir, name))')
+
+
+BOOT = secrets.token_hex(8)
+
+
+def _lease(host, d, name):
+    """One writer per target file, durable across restarts: a lease left by a stopped process blocks until it expires."""
+    with core.transaction() as db:
+        _leases(db)
+        db.execute('BEGIN IMMEDIATE')
+        now = time.time()
+        db.execute('DELETE FROM sink_leases WHERE host=? AND dir=? AND name=? AND until<?', (host, d, name, now))
+        if db.execute('SELECT 1 FROM sink_leases WHERE host=? AND dir=? AND name=?', (host, d, name)).fetchone():
+            return False
+        db.execute('INSERT INTO sink_leases VALUES (?,?,?,?,?)', (host, d, name, BOOT, now + LEASE_SECONDS))
+        return True
+
+
+def _unlease(host, d, name):
+    with core.transaction() as db:
+        _leases(db)
+        db.execute('DELETE FROM sink_leases WHERE host=? AND dir=? AND name=? AND boot=?', (host, d, name, BOOT))
+
+
+def deliver(sink, host, name, value, expect, generation=None):
+    """Write once and verify on the target. Returns an outcome word; never retries.
+    generation: what the authorisation saw for a replace (probe_state); a changed file is not overwritten."""
     t = check_sink(sink)
     check_host(host)
     check_name(name)
     if expect not in ('new', 'replace') or not isinstance(value, (bytes, bytearray)) or not 0 < len(value) <= MAX_VALUE * 4:
         return 'refused_input'
+    if generation is not None and (expect != 'replace' or not isinstance(generation, str) or not GENERATION.fullmatch(generation)):
+        return 'refused_input'
+    if not _lease(host, t['dir'], name):
+        return 'blocked_busy'
     payload = hashlib.sha256(value).hexdigest().encode() + b'\n' + bytes(value)
+    argv = ['sh', '-c', WRITE_SCRIPT, 'sh', t['dir'], name, expect] + ([generation] if generation else [])
     try:
-        r = core.run(host, ['sh', '-c', WRITE_SCRIPT, 'sh', t['dir'], name, expect], elevate=True, timeout=30,
-                     input_data=payload)
+        r = core.run(host, argv, elevate=True, timeout=30, input_data=payload)
     except Exception:
         return 'outcome_unknown'
     finally:
         payload = None
+        _unlease(host, t['dir'], name)
     word = _word(r.get('output'))
     outcome = _WORDS.get(word)
     if outcome is None or r.get('exit_code') in (124, 125):
@@ -196,7 +245,13 @@ def deliver(sink, host, name, value, expect):
 
 def tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS sink_slots (id TEXT PRIMARY KEY, sink TEXT NOT NULL, host TEXT NOT NULL, '
-               'name TEXT NOT NULL, existed INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, outcome TEXT, finished INTEGER)')
+               'name TEXT NOT NULL, existed INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, outcome TEXT, finished INTEGER, '
+               'generation TEXT)')
+    if 'generation' not in [r[1] for r in db.execute('PRAGMA table_info(sink_slots)')]:
+        db.execute('ALTER TABLE sink_slots ADD COLUMN generation TEXT')
+    # A write interrupted by a restart: the slot cannot still be writing long after it expired.
+    db.execute("UPDATE sink_slots SET state='failed', outcome='outcome_unknown', finished=? WHERE state='writing' AND expires<?",
+               (int(time.time()), int(time.time()) - LEASE_SECONDS))
 
 
 def slot_url(slot_id):
@@ -213,14 +268,15 @@ def create(sink, host, name):
     t = check_sink(sink)
     check_host(host)
     check_name(name)
-    existed = probe(sink, host, name) == 'present'
+    seen = probe_state(sink, host, name)
+    existed = seen['state'] == 'present'
     slot_id = secrets.token_urlsafe(24)
     expires = int(time.time()) + SLOT_SECONDS
     with core.transaction() as db:
         tables(db)
         db.execute('DELETE FROM sink_slots WHERE expires<=?', (int(time.time()) - 7 * 86400,))
-        db.execute('INSERT INTO sink_slots VALUES (?,?,?,?,?,?,?,NULL,NULL)',
-                   (slot_id, sink, host, name, int(existed), expires, 'open'))
+        db.execute('INSERT INTO sink_slots (id,sink,host,name,existed,expires,state,outcome,finished,generation) VALUES (?,?,?,?,?,?,?,NULL,NULL,?)',
+                   (slot_id, sink, host, name, int(existed), expires, 'open', seen['generation']))
     return {'slot_id': slot_id, 'state': 'awaiting_value', 'sink': sink, 'host': host, 'name': name,
             'location': t['dir'] + '/' + name, 'exists': existed, 'expires': expires, 'secret_url': slot_url(slot_id),
             'next_step': ('Show secret_url to the owner as a clickable link. The owner signs in with Authentik and types '
@@ -270,7 +326,7 @@ def _claim(slot_id):
     with core.transaction() as db:
         tables(db)
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT sink,host,name,existed,expires,state FROM sink_slots WHERE id=?', (slot_id,)).fetchone()
+        row = db.execute('SELECT sink,host,name,existed,expires,state,generation FROM sink_slots WHERE id=?', (slot_id,)).fetchone()
         if not row or row[5] != 'open' or row[4] <= time.time():
             raise ValueError('Sink slot not open')
         db.execute("UPDATE sink_slots SET state='writing' WHERE id=?", (slot_id,))
@@ -285,9 +341,9 @@ def _finish(slot_id, outcome):
 
 def store(slot_id, value):
     """One owner submission writes at most once. The value only lives in this call's memory."""
-    sink, host, name, existed, _, _ = _claim(slot_id)
+    sink, host, name, existed, _, _, generation = _claim(slot_id)
     try:
-        outcome = deliver(sink, host, name, value.encode('utf-8'), 'replace' if existed else 'new')
+        outcome = deliver(sink, host, name, value.encode('utf-8'), 'replace' if existed else 'new', generation if existed else None)
     except Exception:
         outcome = 'outcome_unknown'
     finally:
@@ -304,6 +360,7 @@ OUTCOME_TEXT = {
     'stored_verified': 'Opgeslagen en op de host gecontroleerd (root, 0600). Er is geen dienst herstart.',
     'stored_unverified': 'Verstuurd, maar niet bevestigd. Controleer het bestand op de host; niet automatisch opnieuw geprobeerd.',
     'blocked_scope_changed': 'Het doel is gewijzigd sinds de link is gemaakt. Er is niets geschreven; vraag een nieuwe link aan.',
+    'blocked_busy': 'Er wordt al naar dit bestand geschreven. Er is niets geschreven; vraag later een nieuwe link aan.',
     'refused_target': 'De doellocatie is niet veilig (eigenaar, rechten of symlink). Er is niets geschreven.',
     'refused_input': 'De waarde is geweigerd. Er is niets geschreven.',
     'input_mismatch': 'De waarde kwam niet ongeschonden aan. Er is niets vervangen.',

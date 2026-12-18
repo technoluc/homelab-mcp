@@ -107,7 +107,12 @@ setting. The owner types the value on the Authentik-protected web page
 (`WEB_APPROVALS_ENABLED=true`); it travels on stdin to a fixed program that
 verifies its SHA-256 on the host before an atomic rename, and is never placed in
 arguments, results, logs or the database. Failed or uncertain writes are not
-retried.
+retried. One writer per target file at a time (a durable lease, also across
+restarts); a replace only overwrites the file generation (inode, mtime and size,
+never content) that the link or card saw, so a file changed in between is left
+alone; temp files of an interrupted write are removed by the next write; and
+there is no rollback copy: before the rename the old file is untouched, after it
+the new file is verified, and an unverified result is reported, never undone.
 
 Provider delivery (`prepare_secret_delivery`) lets the server fetch a secret
 from a provider after one approval card and hand it straight to a sink. The

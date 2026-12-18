@@ -142,9 +142,10 @@ def prepare(provider, tunnel_id, host, name=DEFAULT_NAME):
     finally:
         token = None
     sink = PROVIDERS[provider]['sink']
-    expect = 'replace' if ss.probe(sink, host, name) == 'present' else 'new'
+    seen = ss.probe_state(sink, host, name)
+    expect = 'replace' if seen['state'] == 'present' else 'new'
     plan = {'provider': provider, 'account': account, 'tunnel': tunnel, 'host': host, 'sink': sink, 'name': name,
-            'expect': expect}
+            'expect': expect, 'generation': seen['generation']}
     action_id = secrets.token_urlsafe(24)
     expires = int(time.time()) + 600
     with core.transaction() as db:
@@ -180,7 +181,8 @@ def execute(action_id, plan):
         if not isinstance(value, str) or not TUNNEL_TOKEN.fullmatch(value):
             return result(1, 'Cloudflare gaf geen geldig tunneltoken terug. Er is niets geschreven.', 'provider_response_invalid')
         core.job_update(action_id, 'delivering', details)
-        outcome = ss.deliver(plan['sink'], plan['host'], plan['name'], value.encode('ascii'), plan['expect'])
+        outcome = ss.deliver(plan['sink'], plan['host'], plan['name'], value.encode('ascii'), plan['expect'],
+                             plan.get('generation') if plan['expect'] == 'replace' else None)
     except ProviderError as e:
         return result(1, 'Cloudflare weigerde het tunneltoken. Er is niets geschreven.', e.outcome)
     finally:
