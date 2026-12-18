@@ -87,8 +87,12 @@ def _observe(db,kind,token,attempt,operation,now,consume=True):
 def enqueue(db,token):
     _enqueue_mark(db,token)
     # Wake the job workers after the enqueue commits (no more waiting for the next one-second poll).
-    import core
-    core.request_worker_wake()
+    # Never let this optimisation affect the approval itself: the poll remains the fallback.
+    try:
+        import core
+        core.request_worker_wake()
+    except Exception:
+        pass
 
 
 @_guard

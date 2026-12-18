@@ -514,7 +514,7 @@ def network_inventory(host,rows):
 def host_observations(host):
     """One host's observations. The Docker chain (containers -> images -> networks) depends on its own
     first read; swarm, mounts, proxy and systemd are independent reads and run beside it (v0.15 E2c,
-    bounded per host, sequential inside an approved job). source() never raises, so values, keys and
+    at most 3 per host: the 3-read Docker chain stays the critical path). source() never raises, so values, keys and
     error reporting equal the sequential form; only timestamps differ."""
     def docker_chain():
         docker=source("docker.inspect",lambda:docker_inventory(host))
@@ -527,7 +527,7 @@ def host_observations(host):
         "mounts":lambda:source("linux.mountinfo+fstab",lambda:mount_inventory(host)),
         "proxy":lambda:source("traefik.projected_config",lambda:proxy_inventory(host)),
         "systemd":lambda:source("systemd.list_units",lambda:systemd_inventory(host)),
-    },max_workers=4)
+    },max_workers=3)
     docker,images,networks=r["docker"]
     return {"docker":docker,"images":images,"networks":networks,
             "swarm":r["swarm"],"mounts":r["mounts"],"proxy":r["proxy"],"systemd":r["systemd"]}

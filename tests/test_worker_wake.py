@@ -34,12 +34,21 @@ class WorkerWakeTests(unittest.TestCase):
             pass
         self.assertFalse(self.event.is_set())  # no stale flag carried into the next transaction
 
-    def test_nested_transactions_wake_after_the_outermost(self):
-        with core.transaction() as outer:
-            with core.transaction() as inner:
-                latency_ops.enqueue(inner, 'c' * 32)
-            self.assertFalse(self.event.is_set())
-        self.assertTrue(self.event.is_set())
+    def test_wake_belongs_to_the_transaction_that_enqueued(self):
+        # Each transaction is its own connection and commit (review LOW-1).
+        with self.assertRaises(RuntimeError):
+            with core.transaction():
+                with core.transaction() as inner:
+                    latency_ops.enqueue(inner, 'c' * 32)
+                self.assertTrue(self.event.is_set())  # the inner commit wakes at once
+                raise RuntimeError('outer rolled back')
+        self.event.clear()
+        with core.transaction():
+            with self.assertRaises(RuntimeError):
+                with core.transaction() as inner:
+                    latency_ops.enqueue(inner, 'd' * 32)
+                    raise RuntimeError('inner rolled back')
+        self.assertFalse(self.event.is_set())  # nothing committed, no wake
 
     def test_loop_waits_on_the_event_with_the_old_poll_as_fallback(self):
         # A waiting worker returns at once on a wake-up, and after at most 1 s without one.

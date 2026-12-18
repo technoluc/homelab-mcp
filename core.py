@@ -14,8 +14,12 @@ _WAKE_EVENTS = {}
 
 
 def request_worker_wake():
-    """Called when a job was enqueued: wake the workers once the outermost transaction committed."""
-    _TX.wake = True
+    """Called when a job was enqueued: wake the workers when this transaction commits."""
+    stack = getattr(_TX, 'stack', None)
+    if stack:
+        stack[-1] = True
+    else:
+        wake_workers()  # outside a transaction: nothing left to commit
 
 
 def wake_workers():
@@ -32,19 +36,18 @@ def _worker_event(lane):
 
 @contextmanager
 def transaction():
-    _TX.depth = getattr(_TX, 'depth', 0) + 1
+    # Each transaction has its own connection and commits on its own: a wake-up belongs to
+    # the transaction in which the job was enqueued and fires only after that commit.
+    stack = _TX.__dict__.setdefault('stack', [])
+    stack.append(False)
+    committed = False
     try:
         with closing(connect()) as db, db:
             yield db
-    except BaseException:
-        if _TX.depth == 1:
-            _TX.wake = False  # rolled back: nothing was enqueued
-        raise
+        committed = True
     finally:
-        _TX.depth -= 1
-    if _TX.depth == 0 and getattr(_TX, 'wake', False):
-        # Committed: a worker can claim the job now instead of at its next poll.
-        _TX.wake = False
+        wake = stack.pop()
+    if committed and wake:
         wake_workers()
 
 DATA = Path(os.getenv('DATA_DIR','/data'))
