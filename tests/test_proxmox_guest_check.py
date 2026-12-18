@@ -130,15 +130,28 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result["status"], "policy_disabled")
         self.assertEqual(guest.runs, [])
 
-    def test_default_is_five_read_only_profiles_without_journal(self):
-        with patch.dict(p.os.environ, {}, clear=True):
-            self.assertEqual(g.enabled_profiles(), frozenset({"failed_units", "service_status", "listening_ports", "resources", "readiness"}))
-        self.assertEqual(check(Guest(out=FAILED), "failed_units", policy="")["status"], "ok")
-        guest = Guest(out=JOURNAL)
-        self.assertEqual(check(guest, "journal_tail", policy="", unit="app.service")["status"], "policy_disabled")
+    def test_off_by_default_and_one_word_central_activation(self):
+        # New guest-root capability: nothing runs until the owner enables it centrally.
+        five = frozenset({"failed_units", "service_status", "listening_ports", "resources", "readiness"})
+        for value in (None, "", "  ", "none", "NONE"):
+            env = {} if value is None else {"HOMELAB_QGA_PROFILES": value}
+            with self.subTest(value=value), patch.dict(p.os.environ, env, clear=True):
+                self.assertEqual(g.enabled_profiles(), frozenset())
+        guest = Guest(out=FAILED)
+        self.assertEqual(check(guest, "failed_units", policy="")["status"], "policy_disabled")
         self.assertEqual(guest.runs, [])
-        with patch.dict(p.os.environ, {"HOMELAB_QGA_PROFILES": "failed_units,typo"}, clear=True):
-            self.assertEqual(g.enabled_profiles(), frozenset())
+        with patch.dict(p.os.environ, {"HOMELAB_QGA_PROFILES": "default"}, clear=True):
+            self.assertEqual(g.enabled_profiles(), five)
+        self.assertEqual(check(Guest(out=FAILED), "failed_units", policy="default")["status"], "ok")
+        # journal_tail stays a separate, explicit choice, also next to 'default'.
+        guest = Guest(out=JOURNAL)
+        self.assertEqual(check(guest, "journal_tail", policy="default", unit="app.service")["status"], "policy_disabled")
+        self.assertEqual(guest.runs, [])
+        with patch.dict(p.os.environ, {"HOMELAB_QGA_PROFILES": "default,journal_tail"}, clear=True):
+            self.assertEqual(g.enabled_profiles(), five | {"journal_tail"})
+        for value in ("failed_units,typo", "default,typo", "all", "*"):
+            with self.subTest(value=value), patch.dict(p.os.environ, {"HOMELAB_QGA_PROFILES": value}, clear=True):
+                self.assertEqual(g.enabled_profiles(), frozenset())
 
     def test_journal_needs_explicit_policy_entry(self):
         guest = Guest(out=JOURNAL)
