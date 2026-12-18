@@ -9,7 +9,7 @@ class ClientFamilyTests(unittest.TestCase):
     def test_fixed_labels_never_echo_raw_names(self):
         for raw, family in (("codex-mcp-client", "codex"), ("Codex", "codex"), ("claude-code", "claude-code"),
                             ("openai-mcp", "chatgpt"), ("ChatGPT", "chatgpt"), ("claude-ai", "claude"),
-                            ("my <script>", "other"), ("", "unknown"), (None, "unknown"), (42, "unknown")):
+                            ("my <script>", "other"), ("openbot", "openbot"), ("OpenBot-probe", "openbot"), ("", "unknown"), (None, "unknown"), (42, "unknown")):
             with self.subTest(raw=raw):
                 self.assertEqual(cc.client_family(raw), family)
 
@@ -24,6 +24,16 @@ class OAuthFamilyTests(unittest.TestCase):
         self.assertIn("https://claude.ai/api/mcp/auth_callback", cc.oauth_redirect_patterns("claude"))
         for pattern in default:
             self.assertFalse(pattern.startswith("http://") and "localhost" not in pattern and "127.0.0.1" not in pattern)
+
+    def test_openbot_family_is_opt_in_and_exact(self):
+        self.assertNotIn("openbot", cc.DEFAULT_OAUTH_CLIENTS)
+        default = cc.oauth_redirect_patterns("")
+        self.assertNotIn("http://127.0.0.1/mcp-auth", default)
+        patterns = cc.oauth_redirect_patterns("openbot")
+        self.assertIn("http://127.0.0.1/mcp-auth", patterns)
+        for pattern in patterns:
+            self.assertNotIn("*", pattern)
+            self.assertTrue(pattern.startswith(("http://127.0.0.1/", "http://localhost/", "https://openbot.run/mcp-sign-in/")))
 
     def test_unknown_or_empty_explicit_value_fails_closed(self):
         for value in ("chatgpt,unknown", "*", ",", "localhost"):
