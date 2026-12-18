@@ -48,6 +48,19 @@ class GateTests(unittest.TestCase):
         bad = Path(self.tmp.name, "bad.txt"); bad.write_text("(\n")
         self.assertIn("not a valid", gate.load_denylist(str(bad), self.repo.resolve()))
 
+    def test_default_denylist_path_and_environment_precedence(self):
+        from unittest import mock
+        cfg = Path(self.tmp.name, "xdg")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg)}, clear=False):
+            os.environ.pop("PRIVACY_DENYLIST", None)
+            self.assertIsNone(gate.default_denylist())  # absent default: the gate reports MISSING
+            target = cfg / "homelab-mcp" / "privacy-denylist.txt"
+            target.parent.mkdir(parents=True)
+            target.write_text(re.escape(MARK) + "\n")
+            self.assertEqual(gate.default_denylist(), str(target))
+            os.environ["PRIVACY_DENYLIST"] = str(self.deny_file)
+            self.assertEqual(gate.default_denylist(), str(self.deny_file))
+
     def test_value_removed_from_tree_is_still_found_in_history(self):
         (self.repo / "a.txt").write_text(f"host {MARK}\n")
         sh(self.repo, "add", "-A"); sh(self.repo, "commit", "-qm", "add")

@@ -22,7 +22,9 @@ A check that cannot run (missing tool, Docker unavailable) fails the gate.
 Usage:
   python3 scripts/prepush_gate.py --denylist FILE [--gitleaks PATH] [REPO]
   python3 scripts/prepush_gate.py --private [--gitleaks PATH] [REPO]
-PRIVACY_DENYLIST and GITLEAKS may be used instead of the options.
+PRIVACY_DENYLIST and GITLEAKS may be used instead of the options. Without
+either, the denylist defaults to ${XDG_CONFIG_HOME:-~/.config}/homelab-mcp/
+privacy-denylist.txt, where the private configuration repository writes it.
 """
 import argparse
 import os
@@ -59,7 +61,7 @@ class Gate:
 def load_denylist(path, repo):
     """Compiled patterns, or an error string. Never returns or prints pattern text."""
     if not path:
-        return "no denylist given (--denylist or PRIVACY_DENYLIST)"
+        return "no denylist given (--denylist, PRIVACY_DENYLIST or the default path)"
     p = Path(path).resolve()
     if p == repo or repo in p.parents:
         return "the denylist must live outside the repository"
@@ -171,10 +173,19 @@ def check_build_context(gate, repo, deny, gitleaks):
         gate.record("build context gitleaks", ok, lines)
 
 
+def default_denylist():
+    env = os.environ.get("PRIVACY_DENYLIST")
+    if env:
+        return env
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    path = os.path.join(base, "homelab-mcp", "privacy-denylist.txt")
+    return path if os.path.exists(path) else None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("repo", nargs="?", default=".")
-    ap.add_argument("--denylist", default=os.environ.get("PRIVACY_DENYLIST"))
+    ap.add_argument("--denylist", default=default_denylist())
     ap.add_argument("--gitleaks", default=os.environ.get("GITLEAKS", "gitleaks"))
     ap.add_argument("--private", action="store_true", help="private repository: clean tree and gitleaks only")
     args = ap.parse_args(argv)
