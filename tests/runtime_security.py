@@ -192,7 +192,7 @@ class OpenBotRegistrationTests(unittest.TestCase):
         self.assertEqual(rc("http://127.0.0.1:28417/mcp-auth?code=SECRET"), "loopback /mcp-auth")
         self.assertEqual(rc("https://user:pw@192.0.2.9/x"), "https <address> /x")
         self.assertEqual(rc("https://nas.local/cb"), "https <private-name> /cb")
-        self.assertEqual(rc("http://10.0.0.5:3000/mcp-sign-in/web"), "http <non-loopback> /mcp-sign-in/web")
+        self.assertEqual(rc("http://198.51.100.5:3000/mcp-sign-in/web"), "http <non-loopback> /mcp-sign-in/web")
         self.assertEqual(rc("myapp://cb"), "custom-scheme")
         self.assertEqual(rc("https://openbot.run/%0aINJECT"), "https openbot.run <path>")
         for bad in (None, 42, "x" * 3000):
