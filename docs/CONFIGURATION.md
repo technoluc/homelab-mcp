@@ -78,7 +78,8 @@ SSH host with one approval card, without editing this file. It is off unless
 `HOMELAB_ONBOARDING=qga`. The guest must report exactly one IPv4 address inside
 `diagnostics.cidrs`, an ed25519 host key and have the central user
 `HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never uid 0) and `runuser`
-(util-linux). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
+(util-linux; images without it, such as busybox-based ones, are refused safely
+and cannot be onboarded). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
 guests can be onboarded. Registered hosts
 live in the data volume with their own `known_hosts`, have no sudo, are only
 reachable through `onboarded_host_check`, and are revoked with their own card.

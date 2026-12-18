@@ -270,6 +270,40 @@ class ClaimTests(Base):
         self.assertEqual(g._INFLIGHT[('1', VMID)]['state'], 'start_uncertain')
 
 
+class ConcurrencyTests(Base):
+    def test_revoke_while_guest_is_busy_keeps_the_row(self):
+        self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        r = ob.prepare_revoke('fresh-vm')
+        g._INFLIGHT[('1', VMID)] = {'state': 'running', 'pid': None, 'until': 10 ** 12}
+        job = self.run_card(r)
+        self.assertEqual(job['result']['outcome'], 'blocked_busy')
+        self.assertEqual([x['state'] for x in ob.registered()], ['verified'])
+        g._INFLIGHT.clear()
+
+    def test_revoke_of_pending_row_is_refused_and_late_verify_never_reports_success(self):
+        self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        real_prove = ob._prove
+        def revoke_meanwhile(entry, key, tag):
+            self.assertEqual(ob.registered()[0]['state'], 'pending')
+            r = ob.prepare_revoke('fresh-vm')
+            self.assertEqual(ob.execute(r['id'], {**core.pending_approval(r['id']), **__import__('json').loads(core.status(r['id'])['container'])})['outcome'], 'blocked_busy')
+            ob._delete('fresh-vm')  # simulate a row removed by any other path
+            return real_prove(entry, key, tag)
+        with patch.object(ob, '_prove', side_effect=revoke_meanwhile):
+            job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'revoked_during_install')
+
+    def test_old_table_without_state_is_migrated(self):
+        with core.transaction() as db:
+            db.execute('CREATE TABLE onboarded_hosts (alias TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, user TEXT NOT NULL, slot TEXT NOT NULL, '
+                       'vmid INTEGER NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, host_key TEXT NOT NULL, tag TEXT NOT NULL, '
+                       'created INTEGER NOT NULL, UNIQUE(slot, vmid))')
+            db.execute("INSERT INTO onboarded_hosts VALUES ('old-vm','192.168.40.90','homelab-mcp','1',160,'hv-2','old','" + HOST_KEY + "','homelab-mcp-onboard:x',1)")
+        self.assertEqual([(r['alias'], r['state']) for r in ob.registered()], [('old-vm', 'verified')])
+
+
 class InstallScriptTests(Base):
     def run_script(self, script, data, user='homelab-mcp'):
         env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}

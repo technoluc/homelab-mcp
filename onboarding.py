@@ -79,6 +79,10 @@ def tables(db):
                'user TEXT NOT NULL, slot TEXT NOT NULL, vmid INTEGER NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, '
                'host_key TEXT NOT NULL, tag TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT \'verified\', '
                'UNIQUE(slot, vmid))')
+    cols = {r[1] for r in db.execute('PRAGMA table_info(onboarded_hosts)')}
+    if 'state' not in cols:
+        # A table from an earlier candidate: its rows were only ever stored after the proof.
+        db.execute("ALTER TABLE onboarded_hosts ADD COLUMN state TEXT NOT NULL DEFAULT 'verified'")
 
 
 def registered(alias=None):
@@ -369,8 +373,9 @@ def _prove(entry, host_key, tag):
 
 
 def _set_state(alias, state):
+    """False when the row is gone (revoked meanwhile): the caller must not report success."""
     with core.transaction() as db:
-        db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias))
+        return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias)).rowcount == 1
 
 
 def _delete(alias):
@@ -436,7 +441,10 @@ def execute(action_id, plan):
                                                                   'BAD_KEY': 'sleutel'}.get(word, 'onbekend') + ').', 'install_refused')
     core.job_update(action_id, 'verifying', details)
     if _prove(entry, t['host_key'], tag):
-        _set_state(plan['alias'], 'verified')
+        if not _set_state(plan['alias'], 'verified'):
+            details['tag_installed'] = True
+            return result(1, 'Sleutel geïnstalleerd en bewezen, maar de registratie is intussen ingetrokken. Verwijder de regel met '
+                             'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         _sync_known_hosts()
         return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
     _set_state(plan['alias'], 'unverified')
@@ -448,6 +456,9 @@ def execute(action_id, plan):
 def _execute_revoke(plan, result):
     t = plan['target']
     removed = 'unconfirmed'
+    row = [r for r in registered() if r['alias'] == plan['alias']]
+    if row and row[0]['state'] == 'pending':
+        return result(1, 'De onboarding van deze gast loopt nog; niets ingetrokken. Probeer het na afloop opnieuw.', 'blocked_busy')
     try:
         resolved = pg._resolve(t['slot'], t['vmid'], transport='ssh')
         if 'status' not in resolved and (resolved['base']['node'], resolved['base']['name']) == (t['node'], t['name']):
@@ -456,7 +467,10 @@ def _execute_revoke(plan, result):
                                       input_data=plan['tag'] + '\n', claim=claim)
             word = (out.strip().splitlines() or [''])[-1]
             removed = 'removed' if code == 0 and word in ('REMOVED', 'ABSENT') else 'unconfirmed'
-    except ValueError:
+    except ValueError as e:
+        if str(e) == 'busy':
+            # Another agent command (possibly the install itself) holds the guest: keep the row.
+            return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets ingetrokken.', 'blocked_busy')
         removed = 'unconfirmed'
     _delete(plan['alias'])
     _sync_known_hosts()
