@@ -132,10 +132,7 @@ def execute(action_id, plan):
     if (b['node'], b['name']) != (t['node'], t['name']):
         return result(1, 'De gast is verplaatst of hernoemd sinds goedkeuring.', 'blocked_scope_changed')
     key = (t['slot'], t['vmid'])
-    prior = pg._claim(key)
-    if prior and prior.get('state') == 'timeout' and prior.get('pid') is not None and pg._exited(resolved['c'], resolved, prior['pid']):
-        pg._release(key)
-        prior = pg._claim(key)
+    prior = pg.acquire(resolved, key, owner=KIND)
     if prior:
         return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets gestart.', 'blocked_busy')
     keep = None

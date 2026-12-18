@@ -46,8 +46,8 @@ class ActionGuest(Guest):
 class Base(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(core, 'DATA', Path(self.enterContext(tempfile.TemporaryDirectory()))))
-        g._INFLIGHT.clear()
-        self.addCleanup(g._INFLIGHT.clear)
+        g._clear_claims()
+        self.addCleanup(g._clear_claims)
         self.env = {**SSH_CFG, 'HOMELAB_QGA_ACTIONS': 'restart'}
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
 
@@ -145,7 +145,7 @@ class ExecutionTests(Base):
                  (ActionGuest(create={'exit_code': 124, 'output': 'SSH timeout'}), 'failed_or_unknown', 'start_uncertain', 1))
         for guest, state, outcome, execs in cases:
             with self.subTest(outcome=outcome):
-                g._INFLIGHT.clear()
+                g._clear_claims()
                 self.guest_env(guest)
                 with patch.object(a, 'ACTION_DEADLINE', 0.2):
                     job = self.run_card(a.prepare('1', 118, 'nginx.service'))

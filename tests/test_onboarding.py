@@ -78,7 +78,7 @@ class Base(unittest.TestCase):
         pub.write_text(SERVER_KEY + ' homelab-mcp\n')
         self.enterContext(patch.object(ob, 'PUBLIC_KEY', str(pub)))
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
-        g._INFLIGHT.clear()
+        g._clear_claims()
         self.env = {**SSH_CFG, 'HOMELAB_ONBOARDING': 'qga'}
         self.ssh_calls = []
         self.ssh_host_key = HOST_KEY
@@ -232,28 +232,48 @@ class OnboardingTests(Base):
         with self.assertRaisesRegex(ValueError, 'Unknown onboarded host'):
             ob.check('fresh-vm')
 
-    def test_revocation_of_vanished_guest_is_local_only(self):
+    def test_incomplete_revocation_keeps_the_record_and_can_be_finished_later(self):
         guest = self.use(self.guest())
         self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
         r = ob.prepare_revoke('fresh-vm')
         guest.state = 'stopped'
         job = self.run_card(r)
-        self.assertEqual(job['result']['outcome'], 'revoked_local_only')
+        self.assertEqual(job['result']['outcome'], 'revoke_incomplete')
+        [row] = ob.listing()['hosts']
+        self.assertEqual((row['state'], row['usable'], row['next']), ('revoking', False, 'prepare_host_offboarding'))
+        self.assertEqual(ob.known_hosts().read_text(), '')  # unusable at once
+        with self.assertRaisesRegex(ValueError, 'not verified'):
+            ob.check('fresh-vm')
+        guest.state = 'running'
+        job = self.run_card(ob.prepare_revoke('fresh-vm'))  # a new card, never an automatic retry
+        self.assertEqual(job['result']['outcome'], 'revoked', job)
         self.assertEqual(ob.registered(), [])
+        self.assertFalse([k for k in self.keys() if 'homelab-mcp-onboard' in k])
+
+    def test_pending_row_left_by_a_restart_is_revocable(self):
+        self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        ob._set_state('fresh-vm', 'pending')
+        g._put_claim(('1', VMID), 'running', boot='previous-process')
+        self.assertEqual(ob.listing()['hosts'][0]['state'], 'pending')  # interrupted claim still blocks
+        self.assertEqual(self.run_card(ob.prepare_revoke('fresh-vm'))['result']['outcome'], 'blocked_busy')
+        g._clear_claims()
+        self.assertEqual(ob.listing()['hosts'][0]['state'], 'unverified')
+        self.assertEqual(self.run_card(ob.prepare_revoke('fresh-vm'))['result']['outcome'], 'revoked')
 
 
 class ClaimTests(Base):
     def test_onboarding_respects_the_per_guest_in_flight_claim(self):
         guest = self.use(self.guest())
         a = ob.prepare('1', VMID, 'fresh-vm')
-        g._INFLIGHT[('1', VMID)] = {'state': 'running', 'pid': None, 'until': 10 ** 12}
+        g._put_claim(('1', VMID), 'running')
         job = self.run_card(a)
         self.assertEqual(job['result']['outcome'], 'blocked_preflight')  # observe is refused while busy
         self.assertEqual(self.keys(), [])
         self.assertEqual(ob.registered(), [])
         with self.assertRaisesRegex(ValueError, 'busy'):
             ob.prepare('1', VMID, 'fresh-vm')
-        g._INFLIGHT.clear()
+        g._clear_claims()
 
     def test_uncertain_install_keeps_a_revocable_unusable_row_and_blocks_the_guest(self):
         guest = self.use(self.guest())
@@ -267,7 +287,7 @@ class ClaimTests(Base):
             job = self.run_card(a)
         self.assertEqual(job['result']['outcome'], 'start_uncertain')
         self.assertEqual([r['state'] for r in ob.registered()], ['unverified'])
-        self.assertEqual(g._INFLIGHT[('1', VMID)]['state'], 'start_uncertain')
+        self.assertEqual(g._get_claim(('1', VMID))['state'], 'start_uncertain')
 
 
 class ConcurrencyTests(Base):
@@ -275,11 +295,13 @@ class ConcurrencyTests(Base):
         self.use(self.guest())
         self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
         r = ob.prepare_revoke('fresh-vm')
-        g._INFLIGHT[('1', VMID)] = {'state': 'running', 'pid': None, 'until': 10 ** 12}
+        g._put_claim(('1', VMID), 'running')
         job = self.run_card(r)
         self.assertEqual(job['result']['outcome'], 'blocked_busy')
-        self.assertEqual([x['state'] for x in ob.registered()], ['verified'])
-        g._INFLIGHT.clear()
+        # The approved revocation still removes local use at once; the guest key stays recorded.
+        self.assertEqual([x['state'] for x in ob.registered()], ['revoking'])
+        self.assertEqual(ob.known_hosts().read_text(), '')
+        g._clear_claims()
 
     def test_revoke_of_pending_row_is_refused_and_late_verify_never_reports_success(self):
         self.use(self.guest())
@@ -293,7 +315,7 @@ class ConcurrencyTests(Base):
             return real_prove(entry, key, tag)
         with patch.object(ob, '_prove', side_effect=revoke_meanwhile):
             job = self.run_card(a)
-        self.assertEqual(job['result']['outcome'], 'revoked_during_install')
+        self.assertEqual(job['result']['outcome'], 'revoked_during_install', job)
 
     def test_old_table_without_state_is_migrated(self):
         with core.transaction() as db:

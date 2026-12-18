@@ -211,14 +211,11 @@ def policy_allows(resolved):
 class _Claim:
     """The per-guest in-flight claim shared with diagnostics and guest actions."""
 
-    def __init__(self, resolved, vmid):
-        self.key, self.resolved, self.keep = (resolved['base']['cluster_slot'], vmid), resolved, None
+    def __init__(self, resolved, vmid, owner='read'):
+        self.key, self.resolved, self.keep, self.owner = (resolved['base']['cluster_slot'], vmid), resolved, None, owner
 
     def __enter__(self):
-        prior = pg._claim(self.key)
-        if prior and prior.get('state') == 'timeout' and prior.get('pid') is not None and pg._exited(self.resolved['c'], self.resolved, prior['pid']):
-            pg._release(self.key)
-            prior = pg._claim(self.key)
+        prior = pg.acquire(self.resolved, self.key, self.owner)
         if prior:
             raise ValueError('busy')
         return self
@@ -422,14 +419,25 @@ def execute(action_id, plan):
         return result(1, 'Alias, adres of gast is inmiddels geregistreerd.', 'blocked_scope_changed')
     entry = {'alias': plan['alias'], 'address': t['address'], 'user': plan['user']}
     core.job_update(action_id, 'installing', details)
+    claim = _Claim(resolved, t['vmid'], KIND)
     try:
-        with _Claim(resolved, t['vmid']) as claim:
-            code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_INSTALL, 'sh', plan['user']], action=True,
-                                  input_data='restrict ' + key + ' ' + tag + '\n', claim=claim)
+        claim.__enter__()
+    except ValueError:
+        _delete(plan['alias'])
+        return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets geïnstalleerd.', 'blocked_busy')
+    # The claim covers install and verification, so a revoke never mistakes a running install for an abandoned one.
+    try:
+        return _install_and_verify(action_id, plan, resolved, key, tag, entry, details, result, claim)
+    finally:
+        claim.__exit__(None, None, None)
+
+
+def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, result, claim):
+    t = plan['target']
+    try:
+        code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_INSTALL, 'sh', plan['user']], action=True,
+                              input_data='restrict ' + key + ' ' + tag + '\n', claim=claim)
     except ValueError as e:
-        if str(e) == 'busy':
-            _delete(plan['alias'])
-            return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets geïnstalleerd.', 'blocked_busy')
         outcome = {'start_uncertain': 'start_uncertain', 'timeout': 'unconfirmed'}.get(str(e), 'install_unconfirmed')
         _set_state(plan['alias'], 'unverified')
         return result(124, 'Installatie van de sleutel niet bevestigd (' + outcome + '). Niet opnieuw geprobeerd; de registratie blijft '
@@ -457,27 +465,44 @@ def _execute_revoke(plan, result):
     t = plan['target']
     removed = 'unconfirmed'
     row = [r for r in registered() if r['alias'] == plan['alias']]
-    if row and row[0]['state'] == 'pending':
+    if row and effective_state(row[0]) == 'pending':
         return result(1, 'De onboarding van deze gast loopt nog; niets ingetrokken. Probeer het na afloop opnieuw.', 'blocked_busy')
+    if row:
+        _set_state(plan['alias'], 'revoking')  # unusable from now on, whatever happens next
+        _sync_known_hosts()
     try:
         resolved = pg._resolve(t['slot'], t['vmid'], transport='ssh')
         if 'status' not in resolved and (resolved['base']['node'], resolved['base']['name']) == (t['node'], t['name']):
-            with _Claim(resolved, t['vmid']) as claim:
+            with _Claim(resolved, t['vmid'], REVOKE_KIND) as claim:
                 code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_REVOKE, 'sh', plan['user']], action=True,
                                       input_data=plan['tag'] + '\n', claim=claim)
             word = (out.strip().splitlines() or [''])[-1]
             removed = 'removed' if code == 0 and word in ('REMOVED', 'ABSENT') else 'unconfirmed'
     except ValueError as e:
         if str(e) == 'busy':
-            # Another agent command (possibly the install itself) holds the guest: keep the row.
-            return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets ingetrokken.', 'blocked_busy')
+            # Another guest-agent command holds the guest: the key removal did not start. The row stays
+            # recorded as 'revoking' (local use already removed); a new card finishes it.
+            return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; de sleutelregel is niet verwijderd. De server '
+                             'gebruikt de gast niet meer (status revoking); bereid later opnieuw prepare_host_offboarding voor.', 'blocked_busy')
         removed = 'unconfirmed'
-    _delete(plan['alias'])
-    _sync_known_hosts()
     if removed == 'removed':
+        _delete(plan['alias'])
+        _sync_known_hosts()
         return result(0, 'Toegang ingetrokken: sleutelregel verwijderd en registratie gewist.', 'revoked')
-    return result(1, 'Registratie gewist (de server gebruikt deze gast niet meer). Verwijdering van de sleutelregel in de gast is '
-                     'niet bevestigd; controleer via de Proxmox-console.', 'revoked_local_only')
+    # Never drop the record of a key that may still be installed: keep it as 'revoking' (unusable,
+    # listed, revocable again with a new card). No automatic retry.
+    _sync_known_hosts()
+    return result(1, 'De server gebruikt deze gast niet meer (status revoking). Verwijdering van de sleutelregel in de gast is '
+                     'niet bevestigd; de registratie blijft bewaard. Bereid opnieuw prepare_host_offboarding voor zodra de gast '
+                     'bereikbaar is, of verwijder de regel via de Proxmox-console.', 'revoke_incomplete')
+
+
+def effective_state(row):
+    """A pending row only counts as an install in progress while a guest claim is open; after a restart
+    or an expired claim it is an unconfirmed install: unusable and revocable."""
+    if row['state'] == 'pending' and pg._get_claim((row['slot'], row['vmid'])) is None:
+        return 'unverified'
+    return row['state']
 
 
 def check(alias):
@@ -492,5 +517,12 @@ def check(alias):
 
 
 def listing():
-    return {'enabled': enabled(), 'hosts': [{**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created', 'state')},
-                                             'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none'} for r in registered()]}
+    hosts = []
+    for r in registered():
+        state = effective_state(r)
+        row = {**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created')},
+               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'usable': state == 'verified'}
+        if state in ('unverified', 'revoking'):
+            row['next'] = 'prepare_host_offboarding'
+        hosts.append(row)
+    return {'enabled': enabled(), 'hosts': hosts}

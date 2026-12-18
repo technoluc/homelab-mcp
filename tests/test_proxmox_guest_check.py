@@ -57,7 +57,7 @@ class Guest:
 def check(guest, profile, policy="failed_units,service_status,listening_ports,resources,readiness", targets=None, keep=False, **kw):
     env = {**SSH_CFG, "HOMELAB_QGA_PROFILES": policy, **({"HOMELAB_QGA_TARGETS": targets} if targets is not None else {})}
     if not keep:
-        g._INFLIGHT.clear()
+        g._clear_claims()
     with patch.dict(p.os.environ, env, clear=True), patch("core.run", side_effect=guest.run), \
          patch.object(g, "POLL_SECONDS", 0):
         return g.guest_check("1", 118, profile, **kw)
@@ -247,13 +247,37 @@ class TargetPolicyTests(unittest.TestCase):
 
 class DuplicateExecutionTests(unittest.TestCase):
     def test_concurrent_request_for_the_same_guest_starts_nothing(self):
-        g._INFLIGHT.clear()
+        g._clear_claims()
         g._claim(("1", 118))
         guest = Guest()
         r = check(guest, "failed_units", keep=True)
         self.assertEqual((r["status"], r["reason"]), ("busy", "command_in_progress"))
         self.assertEqual(guest.execs(), [])
-        g._INFLIGHT.clear()
+        g._clear_claims()
+
+    def test_claim_survives_a_restart_and_expires_on_its_own(self):
+        g._clear_claims()
+        self.addCleanup(g._clear_claims)
+        # A process that stopped mid-command left a running claim: still blocking, reported as interrupted.
+        g._put_claim(("1", 118), "running", boot="previous-process")
+        guest = Guest()
+        r = check(guest, "failed_units", keep=True)
+        self.assertEqual((r["status"], r["reason"]), ("busy", "previous_command_interrupted_by_restart"))
+        self.assertEqual(guest.execs(), [])
+        self.assertEqual([(c["vmid"], c["state"]) for c in g.claims()], [(118, "interrupted")])
+        # This process cannot release another process's claim; only expiry frees it, never a replay.
+        g._release(("1", 118))
+        self.assertEqual(g._get_claim(("1", 118))["state"], "interrupted")
+        g._put_claim(("1", 118), "start_uncertain", boot="previous-process", until=1)
+        self.assertEqual(check(Guest(), "failed_units")["status"], "ok")
+        self.assertIsNone(g._get_claim(("1", 118)))
+
+    def test_claims_listing_carries_no_pid_or_action_token(self):
+        g._clear_claims()
+        self.addCleanup(g._clear_claims)
+        g._put_claim(("1", 118), "timeout", pid=42, owner="qga_service_action")
+        [c] = g.claims()
+        self.assertEqual(set(c), {"cluster_slot", "vmid", "state", "owner", "until"})
 
     def test_after_timeout_the_next_call_checks_the_old_command_first(self):
         guest = Guest(exited=False)

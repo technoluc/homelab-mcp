@@ -176,7 +176,6 @@ def guest_info(cluster_slot, vmid, sections=None):
 # The guest agent runs commands as root inside the guest, so enabling it is an owner
 # trust decision; root SSH to the hypervisor does not imply it. No per-guest config.
 import os
-import threading
 
 import core
 
@@ -199,8 +198,11 @@ _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 TARGETS_ENV = "HOMELAB_QGA_TARGETS"
 DENY_TAG = "mcp-qga-deny"
 LINGER_SECONDS = 300
-_INFLIGHT = {}
-_INFLIGHT_LOCK = threading.Lock()
+# Durable per-guest claims (B5): one guest-agent command per guest, kept in the server
+# database so a restart never forgets a command that may still run in the guest.
+# BOOT tells a claim of this process from one left by a process that stopped mid-command.
+BOOT = __import__("secrets").token_hex(8)
+CLAIM_STATES = ("running", "timeout", "start_uncertain", "interrupted")
 
 
 def target_policy():
@@ -229,25 +231,93 @@ def target_allowed(resolved):
     return policy[1] in tags
 
 
-def _claim(key):
-    """One guest-agent command per guest at a time, also after an unresolved timeout."""
-    with _INFLIGHT_LOCK:
-        entry = _INFLIGHT.get(key)
-        if entry and entry["until"] < time.monotonic():
-            _INFLIGHT.pop(key, None)
-            entry = None
-        if entry:
-            return entry
-        _INFLIGHT[key] = {"state": "running", "pid": None, "until": time.monotonic() + LINGER_SECONDS}
+def _claims_table(db):
+    db.execute("CREATE TABLE IF NOT EXISTS guest_claims (slot TEXT NOT NULL, vmid INTEGER NOT NULL, state TEXT NOT NULL, "
+               "pid INTEGER, owner TEXT NOT NULL, boot TEXT NOT NULL, until REAL NOT NULL, PRIMARY KEY (slot, vmid))")
+
+
+def _row(r):
+    state = r[0]
+    if state == "running" and r[3] != BOOT:
+        state = "interrupted"  # its process stopped mid-command: outcome unknown, still blocking
+    return {"state": state, "pid": r[1], "owner": r[2], "until": r[4]}
+
+
+def _claim(key, owner="read"):
+    """One guest-agent command per guest at a time, also after an unresolved timeout or a restart.
+    Returns None when claimed, else the blocking claim."""
+    with core.transaction() as db:
+        _claims_table(db)
+        db.execute("BEGIN IMMEDIATE")
+        r = db.execute("SELECT state, pid, owner, boot, until FROM guest_claims WHERE slot=? AND vmid=?", key).fetchone()
+        now = time.time()
+        if r and r[4] < now:
+            db.execute("DELETE FROM guest_claims WHERE slot=? AND vmid=?", key)
+            r = None
+        if r:
+            return _row(r)
+        db.execute("INSERT INTO guest_claims VALUES (?,?,?,?,?,?,?)", (*key, "running", None, owner, BOOT, now + LINGER_SECONDS))
         return None
 
 
 def _release(key, keep=None):
-    with _INFLIGHT_LOCK:
+    with core.transaction() as db:
+        _claims_table(db)
+        db.execute("BEGIN IMMEDIATE")
         if keep:
-            _INFLIGHT[key] = {**keep, "until": time.monotonic() + LINGER_SECONDS}
+            state = keep.get("state")
+            if state not in CLAIM_STATES:
+                state = "start_uncertain"
+            db.execute("UPDATE guest_claims SET state=?, pid=?, until=? WHERE slot=? AND vmid=? AND boot=?",
+                       (state, keep.get("pid"), time.time() + LINGER_SECONDS, *key, BOOT))
         else:
-            _INFLIGHT.pop(key, None)
+            db.execute("DELETE FROM guest_claims WHERE slot=? AND vmid=? AND boot=?", (*key, BOOT))
+
+
+def acquire(resolved, key, owner="read"):
+    """Claim the guest; a timed-out command that has since exited (checked once, read-only) frees it.
+    Returns None when claimed, else the blocking claim."""
+    prior = _claim(key, owner)
+    if prior and prior.get("state") == "timeout" and prior.get("pid") is not None and _exited(resolved["c"], resolved, prior["pid"]):
+        with core.transaction() as db:
+            db.execute("DELETE FROM guest_claims WHERE slot=? AND vmid=? AND state='timeout' AND pid=?", (*key, prior["pid"]))
+        prior = _claim(key, owner)
+    return prior
+
+
+def claims():
+    """Open claims, for status views; no command or guest data."""
+    with core.transaction() as db:
+        _claims_table(db)
+        rows = db.execute("SELECT slot, vmid, state, pid, owner, boot, until FROM guest_claims WHERE until>=? ORDER BY slot, vmid",
+                          (time.time(),)).fetchall()
+    return [{"cluster_slot": r[0], "vmid": r[1], **{k: v for k, v in _row(r[2:]).items() if k != "pid"},
+             "until": int(r[6])} for r in rows]
+
+
+def _put_claim(key, state, pid=None, owner="read", until=None, boot=None):
+    """Test and recovery helper: record a claim exactly."""
+    with core.transaction() as db:
+        _claims_table(db)
+        db.execute("INSERT OR REPLACE INTO guest_claims VALUES (?,?,?,?,?,?,?)",
+                   (*key, state, pid, owner, boot or BOOT, until if until is not None else time.time() + LINGER_SECONDS))
+
+
+def _get_claim(key):
+    with core.transaction() as db:
+        _claims_table(db)
+        r = db.execute("SELECT state, pid, owner, boot, until FROM guest_claims WHERE slot=? AND vmid=?", key).fetchone()
+    return _row(r) if r else None
+
+
+def _clear_claims():
+    with core.transaction() as db:
+        _claims_table(db)
+        db.execute("DELETE FROM guest_claims")
+
+
+REASONS = {"timeout": "previous_command_may_still_run", "start_uncertain": "previous_start_outcome_unknown",
+           "interrupted": "previous_command_interrupted_by_restart"}
 
 
 def enabled_profiles():
@@ -360,13 +430,9 @@ def guest_check(cluster_slot, vmid, profile, unit=None, lines=None):
                 "note": "This guest is outside the central target policy (" + TARGETS_ENV + "; Proxmox tag "
                         + DENY_TAG + " always excludes). Nothing was sent to the guest."}
     key = (cluster_slot, vmid)
-    prior = _claim(key)
-    if prior and prior.get("state") == "timeout" and prior.get("pid") is not None and _exited(c, resolved, prior["pid"]):
-        _release(key)
-        prior = _claim(key)
+    prior = acquire(resolved, key)
     if prior:
-        return {**base, "status": "busy", "reason": {"timeout": "previous_command_may_still_run",
-                                                     "start_uncertain": "previous_start_outcome_unknown"}.get(prior.get("state"), "command_in_progress"),
+        return {**base, "status": "busy", "reason": REASONS.get(prior.get("state"), "command_in_progress"),
                 "note": "One guest-agent command per guest at a time; nothing new was started. Try again later; never repeat automatically."}
     keep = None
     try:
