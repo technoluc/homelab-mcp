@@ -8,6 +8,27 @@ from unittest.mock import patch
 
 import proxmox_ops as p
 import proxmox_guest as g
+
+import tempfile
+from pathlib import Path as _Path
+from unittest.mock import patch as _patch
+
+import core
+
+_LEDGER = []
+
+
+def setUpModule():
+    # Claims and identity bindings live in the ledger: a private temporary one, never /data.
+    tmp = tempfile.TemporaryDirectory()
+    _LEDGER.extend([tmp, _patch.object(core, "DATA", _Path(tmp.name))])
+    _LEDGER[1].start()
+
+
+def tearDownModule():
+    _LEDGER[1].stop()
+    _LEDGER[0].cleanup()
+    _LEDGER.clear()
 from test_proxmox_ops import CFG, ROWS, GUEST
 
 SSH_CFG = {**CFG, "PVE_CLUSTER_1_TRANSPORT": "ssh"}
