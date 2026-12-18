@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, claude/ci-probe-v015]
   pull_request:
 permissions:
   contents: read
