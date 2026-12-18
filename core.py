@@ -31,6 +31,17 @@ DOCKER_SUDO_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['doc
 def docker_needs_sudo(host):
     return host in DOCKER_SUDO_HOSTS
 
+def onboarded_entry(host):
+    """A verified host from the onboarding registry (owner-approved card: guest, address, user and
+    pinned host key). Configured names always win; no sudo; None when onboarding is off."""
+    if not isinstance(host,str) or host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS:
+        return None
+    try:
+        import onboarding
+        return onboarding.usable(host)
+    except (ImportError, ValueError, sqlite3.Error, OSError):
+        return None
+
 def ssh_target(host):
     if host in NAS_HOSTS:
         return NAS_HOSTS[host]
@@ -38,11 +49,14 @@ def ssh_target(host):
         return HOSTS[host]
     if host in PVE_HOSTS:
         return PVE_HOSTS[host]
+    entry=onboarded_entry(host)
+    if entry is not None:
+        return entry['user']+'@'+entry['address']
     raise ValueError('Unknown host')
 
 def known_host(host):
-    """Any SSH target this server may address (managed hosts, QNAP, Proxmox nodes)."""
-    return host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS
+    """Any SSH target this server may address (managed hosts, QNAP, Proxmox nodes, verified onboarded hosts)."""
+    return host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS or onboarded_entry(host) is not None
 
 # Source NAS-owned profiles, not a gateway-maintained PATH. QTS 5.2 starts
 # the interactive console menu in /etc/profile when USER=admin; suppress
@@ -61,6 +75,12 @@ def ssh_command(host,args):
     if host in NAS_HOSTS:
         args=['/bin/sh','-c',QNAP_PROFILE,'qnap-profile',*args]
     command=shlex.join(args)
+    if host not in HOSTS and host not in NAS_HOSTS and host not in PVE_HOSTS:
+        entry=onboarded_entry(host)
+        if entry is None:
+            raise ValueError('Unknown host')
+        import onboarding
+        return onboarding.ssh_argv(entry,command)
     return ['ssh','-F','/dev/null','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/ssh/known_hosts','-o','IdentitiesOnly=yes','-o','ConnectTimeout=8','-i','/ssh/id_ed25519',ssh_target(host),command]
 
 def shell_for_host(host):
@@ -131,6 +151,9 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
     elif host in PVE_HOSTS:
         if elevate: raise ValueError('Proxmox node: the SSH account is already root; do not request sudo')
         target=PVE_HOSTS[host]
+    elif (onboarded:=onboarded_entry(host)) is not None:
+        if elevate or (args and args[0]=='sudo'): raise ValueError('Onboarded host: no sudo')
+        target=onboarded['user']+'@'+onboarded['address']
     else:
         raise ValueError('Unknown host')
     script_input=None
@@ -618,6 +641,7 @@ def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, st
     import action_intent
     intent=action_intent.validate(intent)
     if host in PVE_HOSTS and elevate: raise ValueError('Proxmox node: the SSH account is already root; prepare with elevate=false (ssh_exec)')
+    if elevate and onboarded_entry(host) is not None: raise ValueError('Onboarded host: no sudo (ssh_exec only)')
     if elevate and not sudo_secret_ok(host):
         # Fail before a card exists: an approval would only end in exit 126.
         raise ValueError('sudo on '+host+' needs a password, but '+sudo_secret_name(host)+' is not configured in this deployment. '

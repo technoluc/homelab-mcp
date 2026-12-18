@@ -81,6 +81,7 @@ class Base(unittest.TestCase):
         g._clear_claims()
         self.env = {**SSH_CFG, 'HOMELAB_ONBOARDING': 'qga'}
         self.ssh_calls = []
+        self.unreachable = set()
         self.ssh_host_key = HOST_KEY
         real_run = subprocess.run
 
@@ -95,8 +96,12 @@ class Base(unittest.TestCase):
                       if l.split(' ', 1)[0] == alias]
             if pinned != [self.ssh_host_key]:
                 return subprocess.CompletedProcess(argv, 255, b'', b'Host key verification failed.')
+            if argv[-2] in self.unreachable:
+                return subprocess.CompletedProcess(argv, 255, b'', b'connect timed out')
             command = argv[-1]
             words = shlex.split(command)
+            if command == 'true':
+                return subprocess.CompletedProcess(argv, 0, b'', b'')
             if words[:4] == ['grep', '-c', '-F', '--']:
                 r = real_run(['grep', '-c', '-F', '--', words[4], str(self.home / words[5])], capture_output=True)
                 return subprocess.CompletedProcess(argv, r.returncode, r.stdout, b'')
@@ -363,3 +368,74 @@ class InstallScriptTests(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExistingToolsTests(Base):
+    """B1: a verified onboarded host is an SSH target of the existing tools, without YAML or redeploy."""
+
+    def onboard(self, **kw):
+        guest = self.use(self.guest(**kw))
+        self.assertEqual(self.run_card(ob.prepare('1', VMID, 'fresh-vm'))['result']['outcome'], 'verified')
+        return guest
+
+    def test_transport_uses_the_pinned_registry_key_and_no_sudo(self):
+        import diagnostics
+        import readonly_exec
+        self.onboard()
+        self.assertTrue(core.known_host('fresh-vm'))
+        argv = core.ssh_command('fresh-vm', ['uptime'])
+        opts = [argv[i + 1] for i, a in enumerate(argv) if a == '-o']
+        self.assertIn('HostKeyAlias=onboard-fresh-vm', opts)
+        self.assertIn('StrictHostKeyChecking=yes', opts)
+        self.assertIn('UserKnownHostsFile=' + str(ob.known_hosts()), opts)
+        self.assertEqual(argv[-3:], ['--', '192.168.40.77', 'uptime'])
+        self.assertEqual(argv[argv.index('-l') + 1], 'homelab-mcp')
+        for call in (lambda: core._run('fresh-vm', ['id'], elevate=True), lambda: core._run('fresh-vm', ['sudo', '-n', 'id']),
+                     lambda: core.prepare_shell('fresh-vm', 'id', elevate=True)):
+            with self.assertRaisesRegex(ValueError, 'no sudo'):
+                call()
+        self.assertEqual(diagnostics.checked_system_host('fresh-vm'), 'fresh-vm')
+        with self.assertRaisesRegex(ValueError, 'Unknown configured host'):
+            diagnostics.checked_host('fresh-vm')  # Docker paths stay configuration-only
+        self.assertEqual(diagnostics.host_target('fresh-vm'), '192.168.40.77')
+        diagnostics.validate_target('fresh-vm', 22)  # its approved address passes the existing allowlist
+        with self.assertRaisesRegex(ValueError, 'Containers only'):
+            readonly_exec.run('fresh-vm', 'id', container='app')
+
+    def test_only_verified_rows_while_enabled_and_configuration_wins(self):
+        self.onboard()
+        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDING': ''}):
+            self.assertFalse(core.known_host('fresh-vm'))
+        ob._set_state('fresh-vm', 'revoking')
+        self.assertFalse(core.known_host('fresh-vm'))
+        with self.assertRaisesRegex(ValueError, 'Unknown host'):
+            core.ssh_command('fresh-vm', ['id'])
+        self.assertIsNone(core.onboarded_entry('node-b'))  # a configured name never resolves to the registry
+
+    def test_address_change_is_followed_only_with_identity_and_pinned_key(self):
+        guest = self.onboard()
+        guest.addresses = ['192.168.40.78']
+        self.unreachable.add('192.168.40.77')
+        r = ob.check('fresh-vm')
+        self.assertEqual(r['address_refresh'], {'status': 'updated', 'previous': '192.168.40.77', 'address': '192.168.40.78'})
+        self.assertTrue(r['reachable'])
+        self.assertEqual(core.onboarded_entry('fresh-vm')['address'], '192.168.40.78')
+
+    def test_address_change_with_another_host_key_is_not_followed(self):
+        guest = self.onboard()
+        guest.addresses = ['192.168.40.79']
+        self.unreachable.add('192.168.40.77')
+        self.ssh_host_key = 'ssh-ed25519 ' + 'C' * 68  # whoever answers there is another machine
+        r = ob.check('fresh-vm')
+        self.assertEqual(r['address_refresh']['status'], 'not_proven')
+        self.assertEqual(core.onboarded_entry('fresh-vm')['address'], '192.168.40.77')
+
+    def test_address_refresh_needs_the_bound_instance(self):
+        guest = self.onboard()
+        guest.addresses = ['192.168.40.78']
+        guest.uuid = '99999999-8888-4777-8666-555555555555'  # replaced guest at the same VMID
+        guest.host_key = 'ssh-ed25519 ' + 'D' * 68
+        self.unreachable.add('192.168.40.77')
+        r = ob.check('fresh-vm')
+        self.assertEqual(r['address_refresh']['status'], 'identity_not_verified')
+        self.assertEqual(core.onboarded_entry('fresh-vm')['address'], '192.168.40.77')

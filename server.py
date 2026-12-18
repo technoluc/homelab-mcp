@@ -990,25 +990,25 @@ async def coolify_app_secret_status(slot_id:str,timeout:int=0)->dict:
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
 @performance_ops.measured('tool')
 def prepare_host_onboarding(cluster_slot:Literal['1','2'],vmid:int,alias:str)->ToolResult:
-    """Prepare ONE approval card to onboard a running QEMU guest as an SSH host for this server, without editing the configuration file. Off unless the owner enabled it centrally (HOMELAB_ONBOARDING=qga). Reads the guest's single private address (inside the configured diagnostic ranges) and its ed25519 host key with fixed guest agent reads and shows the fingerprint; changes nothing before approval. After approval: installs this server's public key for the central onboarding user (never root, no sudo) through the guest agent, pins the host key in the registry's own known_hosts and proves the identity over SSH. Configured names, addresses and guests always win. Revoke with prepare_host_offboarding."""
+    """Prepare ONE approval card to onboard a running QEMU guest as an SSH host for this server, without editing the configuration file. Off unless the owner enabled it centrally (HOMELAB_ONBOARDING=qga). Reads the guest's single private address (inside the configured diagnostic ranges) and its ed25519 host key with fixed guest agent reads and shows the fingerprint; changes nothing before approval. After approval: installs this server's public key for the central onboarding user (never root, no sudo) through the guest agent, pins the host key in the registry's own known_hosts and proves the identity over SSH. Afterwards the alias works as host in the existing SSH read tools (server_status, ssh_check, system_health, readonly_exec_command without elevate, the ssh_exec card) and as target of network_diagnose/http_probe/tls_check, with no configuration edit or redeploy; never sudo or Docker. Configured names, addresses and guests always win. Revoke with prepare_host_offboarding."""
     return card(onboarding.prepare(cluster_slot,vmid,alias))
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
 @performance_ops.measured('tool')
 def prepare_host_offboarding(alias:str)->ToolResult:
-    """Prepare ONE approval card to revoke an onboarded host: removes this server's tagged key line through the guest agent and deletes the registration and pinned host key (also when the guest is unreachable; then removal in the guest is reported unconfirmed)."""
+    """Prepare ONE approval card to revoke an onboarded host: removes this server's tagged key line through the guest agent and deletes the registration and pinned host key. Local use ends at once; when removal in the guest is not confirmed the registration stays as revoking (unusable, listed) and a new card finishes it. Never retried automatically."""
     return card(onboarding.prepare_revoke(alias))
 
 @mcp.tool(annotations=RO,meta=AUTH_META)
 @performance_ops.measured('tool')
 def onboarded_hosts()->dict:
-    """List hosts registered through onboarding: alias, guest, address, user, host key fingerprint (sudo always none). Read-only; configured hosts are in list_servers."""
+    """List hosts registered through onboarding: alias, guest, address, user, host key fingerprint, state (verified = usable; unverified/revoking name the next card), sudo always none. Read-only; configured hosts are in list_servers."""
     return onboarding.listing()
 
 @mcp.tool(annotations=RO,meta=AUTH_META)
 @performance_ops.measured('tool')
 def onboarded_host_check(alias:str)->dict:
-    """Fixed read-only check of one onboarded host over SSH with its pinned host key: reachable, hostname, uptime (host-reported, untrusted). No other commands."""
+    """Fixed read-only check of one onboarded host over SSH with its pinned host key: reachable, hostname, uptime (host-reported, untrusted). When the approved address no longer answers, follows the guest's new address only if its instance identity is still verified and SSH there proves the pinned key; no card, no new trust. No other commands."""
     return onboarding.check(alias)
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':False},meta=UI_META)

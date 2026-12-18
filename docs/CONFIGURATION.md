@@ -86,10 +86,17 @@ SSH host with one approval card, without editing this file. It is off unless
 `HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never uid 0) and `runuser`
 (util-linux; images without it, such as busybox-based ones, are refused safely
 and cannot be onboarded). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
-guests can be onboarded. Registered hosts
-live in the data volume with their own `known_hosts`, have no sudo, are only
-reachable through `onboarded_host_check`, and are revoked with their own card.
-Names, addresses and guests in this file always win.
+guests can be onboarded, and the guest needs an SMBIOS UUID in its hypervisor
+configuration (its instance identity is bound at approval). Registered hosts
+live in the data volume with their own `known_hosts` and have no sudo or Docker
+access. Once verified, the alias is an SSH host for the existing read tools
+(`server_status`, `ssh_check`, `system_health`, `readonly_exec_command` without
+elevate, the `ssh_exec` card) and a target for `network_diagnose`, `http_probe`
+and `tls_check`, without editing this file or redeploying. `onboarded_host_check`
+follows an address change only when the instance identity is still verified
+and SSH at the new address proves the pinned key. A revocation removes local use
+at once; if removal inside the guest is not confirmed the row stays `revoking`
+until a new card finishes it. Names, addresses and guests in this file always win.
 
 Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
 `HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only

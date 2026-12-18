@@ -98,6 +98,16 @@ def registered(alias=None):
     return match[0]
 
 
+def usable(alias):
+    """Entry for SSH use by existing tools: only verified rows, only while onboarding is enabled."""
+    if not enabled() or not isinstance(alias, str) or not ALIAS.fullmatch(alias):
+        return None
+    with core.transaction() as db:
+        tables(db)
+        r = db.execute("SELECT alias,address,user FROM onboarded_hosts WHERE alias=? AND state='verified'", (alias,)).fetchone()
+    return {'alias': r[0], 'address': r[1], 'user': r[2]} if r else None
+
+
 def fingerprint(blob):
     return 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip('=')
 
@@ -121,7 +131,8 @@ def parse_host_key(text):
 
 def server_public_key():
     try:
-        text = open(PUBLIC_KEY).read()
+        with open(PUBLIC_KEY) as f:
+            text = f.read()
     except OSError:
         p = subprocess.run(['ssh-keygen', '-y', '-f', PRIVATE_KEY], capture_output=True, timeout=10)
         text = p.stdout.decode('ascii', 'replace') if p.returncode == 0 else ''
@@ -510,14 +521,61 @@ def effective_state(row):
 
 
 def check(alias):
-    """Fixed read-only identity check of one verified onboarded host. Never rewrites known_hosts."""
+    """Fixed read-only identity check of one verified onboarded host. Never rewrites known_hosts.
+    When SSH to the approved address fails, the current address is re-resolved (see refresh_address)."""
     entry = registered(alias)
     if entry['state'] != 'verified':
         raise ValueError('Onboarded host is not verified (' + entry['state'] + '); revoke it with prepare_host_offboarding')
     code, out = _ssh(entry, 'hostname; uptime')
+    moved = None
+    if code == 255:
+        moved = refresh_address(entry)
+        if moved.get('status') == 'updated':
+            entry = registered(alias)
+            code, out = _ssh(entry, 'hostname; uptime')
     lines = [l[:200] for l in out.splitlines()[:2]]
-    return {'alias': alias, 'reachable': code == 0, 'exit_code': code, 'hostname': lines[0] if lines else None,
-            'uptime': lines[1] if len(lines) > 1 else None, 'trust': 'host_reported_untrusted'}
+    result = {'alias': alias, 'address': entry['address'], 'reachable': code == 0, 'exit_code': code,
+              'hostname': lines[0] if lines else None, 'uptime': lines[1] if len(lines) > 1 else None, 'trust': 'host_reported_untrusted'}
+    if moved is not None:
+        result['address_refresh'] = moved
+    return result
+
+
+def refresh_address(entry):
+    """Follow an address change of an onboarded guest without a card and without new trust: the guest's
+    instance identity must still be verified (B3), its single reported address must sit in the diagnostic
+    ranges and be free, and SSH there must prove the pinned host key before the registry is updated."""
+    try:
+        resolved = pg._resolve(entry['slot'], entry['vmid'], transport='ssh')
+        if 'status' in resolved:
+            return {'status': 'unavailable', 'reason': str(resolved['status'])}
+        identity = pg.verify_identity(resolved)
+        if identity['state'] != 'identity_verified' or identity.get('basis') != 'onboarded:' + entry['alias']:
+            return {'status': 'identity_not_verified', 'identity': identity['state']}
+        net = proxmox_ops._request(resolved['c'], 'GET', resolved['prefix'] + '/agent/network-get-interfaces')
+        if net['status'] != 'ok':
+            return {'status': 'unavailable', 'reason': 'agent_network'}
+        address = _pick_address(pg._project('network', net.get('data')))
+    except ValueError as e:
+        return {'status': 'unavailable', 'reason': str(e)[:120]}
+    if address == entry['address']:
+        return {'status': 'unchanged'}
+    if any(r['address'] == address for r in registered()):
+        return {'status': 'conflict', 'reason': 'address registered for another onboarded host'}
+    fd, path = tempfile.mkstemp(dir=registry_dir(), prefix='.proof.')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write('onboard-' + entry['alias'] + ' ' + entry['host_key'] + '\n')
+        code, _ = _ssh({**entry, 'address': address}, 'true', known=path)
+    finally:
+        os.unlink(path)
+    if code != 0:
+        return {'status': 'not_proven', 'candidate': address}
+    with core.transaction() as db:
+        tables(db)
+        updated = db.execute("UPDATE onboarded_hosts SET address=? WHERE alias=? AND address=? AND state='verified'",
+                             (address, entry['alias'], entry['address'])).rowcount
+    return {'status': 'updated', 'previous': entry['address'], 'address': address} if updated == 1 else {'status': 'changed_meanwhile'}
 
 
 def listing():
