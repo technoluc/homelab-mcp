@@ -56,5 +56,6 @@ python3 -m unittest discover -s tests          # with HOMELAB_CONFIG=tests/fixtu
 python3 scripts/privacy_check.py .              # add --denylist <file outside the repo> for your installation
 python3 tests/behavior_contract.py check tests/fixtures/behavior_contract_v0.13.0.json  # CI runs it inside the image (runtime security step)
 gitleaks git . --redact --log-opts="--all"
+python3 scripts/prepush_gate.py --denylist <file outside the repo>   # all of the privacy checks above plus history, binary files and Docker build context
 docker build --target default-runtime -t homelab-mcp:local .
 ```
