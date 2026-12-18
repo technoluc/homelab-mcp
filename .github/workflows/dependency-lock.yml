@@ -64,9 +64,9 @@ jobs:
           python3 -c 'import re; parse=lambda f: {re.sub(r"[-_.]+","-",n).lower():v for n,v in (l.strip().split("==") for l in open(f) if l.strip() and not l.startswith("#"))}; assert parse("installed.txt")==parse("requirements.baseline.txt")'
       - name: Run runtime security and web approval regressions
         run: |
-          docker run --rm --network none --mount type=bind,source="$PWD/tests/runtime_security.py",target=/app/runtime_security.py,readonly --mount type=bind,source="$PWD/tests/runtime_oauth_lifecycle.py",target=/app/runtime_oauth_lifecycle.py,readonly --mount type=bind,source="$PWD/tests/runtime_oauth_revocation.py",target=/app/runtime_oauth_revocation.py,readonly --entrypoint python homelab-mcp:locked -m unittest runtime_security runtime_oauth_lifecycle runtime_oauth_revocation runtime_web_review -v
+          docker run --rm --network none -e HOMELAB_CONFIG=/cfg/homelab.json --mount type=bind,source="$PWD/tests/fixtures",target=/cfg,readonly --mount type=bind,source="$PWD/tests/runtime_security.py",target=/app/runtime_security.py,readonly --mount type=bind,source="$PWD/tests/runtime_oauth_lifecycle.py",target=/app/runtime_oauth_lifecycle.py,readonly --mount type=bind,source="$PWD/tests/runtime_oauth_revocation.py",target=/app/runtime_oauth_revocation.py,readonly --entrypoint python homelab-mcp:locked -m unittest runtime_security runtime_oauth_lifecycle runtime_oauth_revocation runtime_web_review -v
       - name: Run infrastructure snapshot regressions
-        run: docker run --rm --network none --mount type=bind,source="$PWD/tests/test_infra_ops.py",target=/app/test_infra_ops.py,readonly --entrypoint python homelab-mcp:locked -m unittest test_infra_ops -v
+        run: docker run --rm --network none -e HOMELAB_CONFIG=/cfg/homelab.json --mount type=bind,source="$PWD/tests/fixtures",target=/cfg,readonly --mount type=bind,source="$PWD/tests/test_infra_ops.py",target=/app/test_infra_ops.py,readonly --entrypoint python homelab-mcp:locked -m unittest test_infra_ops -v
 
       - name: Cross-major encrypted OAuth store upgrade and rollback
         run: |
@@ -74,12 +74,14 @@ jobs:
           legacy=$(mktemp -d)
           fixture=$(mktemp -d)
           trap 'rm -rf "$legacy" "$fixture"' EXIT
-          git archive c89cc7b5b7f975a2055a8cd8fc3241fa5ba8e3a9 | tar -x -C "$legacy"
+          # Previous accepted release (0.13.0): upgrade to this candidate and roll back on the same store.
+          git archive b75c8c48f1cc4dba5dccc33577148fa085551718 | tar -x -C "$legacy"
           docker build --platform linux/${{ matrix.arch }} -t homelab-mcp:legacy "$legacy"
           chmod 700 "$fixture"
           for phase in seed upgrade rollback; do
             case "$phase" in upgrade) image=homelab-mcp:locked; source="$PWD";; *) image=homelab-mcp:legacy; source="$legacy";; esac
             docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -e HOMELAB_CONFIG=/cfg/homelab.json --mount type=bind,source="$PWD/tests/fixtures",target=/cfg,readonly \
               --mount type=bind,source="$fixture",target=/fixture \
               --mount type=bind,source="$PWD/tests/cross_major_oauth.py",target=/app/cross_major_oauth.py,readonly \
               --mount type=bind,source="$source/tests/runtime_security.py",target=/app/runtime_security.py,readonly \
