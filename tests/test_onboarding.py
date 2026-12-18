@@ -13,7 +13,7 @@ import core
 import onboarding as ob
 import proxmox_guest as g
 import proxmox_ops as p
-from test_proxmox_guest_check import BOOT, Guest, SSH_CFG
+from test_proxmox_guest_check import BOOT, SS_SESSION, Guest, SSH_CFG
 
 VMID = 150
 
@@ -48,6 +48,8 @@ class OnboardGuest(Guest):
             cmd = args[3:-4 if data is not None else -2][1::2]
             if cmd == ['cat', '/etc/ssh/ssh_host_ed25519_key.pub']:
                 self.pending = (0, self.host_key + ' root@fresh-vm\n')
+            elif cmd == g.CONN_ARGV:
+                self.pending = (0, SS_SESSION)
             elif cmd == g.HOST_KEY_ARGV:
                 self.pending = (0, self.host_key + ' root@fresh-vm\n' + self.boot + '\n')
             else:
@@ -66,6 +68,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(core, 'DATA', tmp / 'ledger'))
+        self.enterContext(patch.object(g, 'SESSION_SETTLE', 0))
         self.home = tmp / 'home'
         self.home.mkdir()
         self.bindir = tmp / 'bin'
@@ -104,8 +107,8 @@ class Base(unittest.TestCase):
             words = shlex.split(command)
             if command == 'true':
                 return subprocess.CompletedProcess(argv, 0, b'', b'')
-            if command == 'cat /proc/sys/kernel/random/boot_id':
-                return subprocess.CompletedProcess(argv, 0, (BOOT + '\n').encode(), b'')
+            if command == shlex.join(g.SESSION_ARGV):
+                return subprocess.CompletedProcess(argv, 0, ('192.0.2.10 50022 192.0.2.50 22\n' + BOOT + '\n').encode(), b'')
             if words[:4] == ['grep', '-c', '-F', '--']:
                 r = real_run(['grep', '-c', '-F', '--', words[4], str(self.home / words[5])], capture_output=True)
                 return subprocess.CompletedProcess(argv, r.returncode, r.stdout, b'')
@@ -302,6 +305,17 @@ class ClaimTests(Base):
 
 
 class ConcurrencyTests(Base):
+    def test_a_stale_install_never_touches_a_later_registration(self):
+        # An old install whose claim lapsed must not verify or delete a new registration of the same alias.
+        with core.transaction() as db:
+            ob.tables(db)
+            db.execute('INSERT INTO onboarded_hosts VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       ('fresh-vm', '192.0.2.77', 'ops', '1', VMID, 'hv-2', 'fresh-vm', 'ssh-ed25519 AAAA', 'new-tag', 1, 'pending'))
+        self.assertFalse(ob._set_state('fresh-vm', 'verified', only_from='pending', tag='old-tag'))
+        ob._delete('fresh-vm', 'old-tag')
+        self.assertEqual([(x['state'], x['tag']) for x in ob.registered()], [('pending', 'new-tag')])
+        self.assertTrue(ob._set_state('fresh-vm', 'verified', only_from='pending', tag='new-tag'))
+
     def test_revoke_while_guest_is_busy_keeps_the_row(self):
         self.use(self.guest())
         self.run_card(ob.prepare('1', VMID, 'fresh-vm'))

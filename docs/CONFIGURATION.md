@@ -63,7 +63,9 @@ explicitly. Which guests the enabled profiles may reach is a
 second central value, `HOMELAB_QGA_TARGETS`: `configured` (the default: guests
 nominated by a configured managed host or a verified onboarding, and only
 after their instance identity is verified: the guest's host key, read once
-through the agent, must equal the key the server already trusts, bound to the
+through the agent, must equal the key the server already trusts, and a second
+fixed agent read must show the server's live SSH session to that trusted host
+(the configured user, no sudo), bound to the
 hypervisor's SMBIOS UUID and VM generation ID; a clone, restore, rollback or
 reused VMID is re-verified automatically and a different key is refused),
 `tag:<name>`

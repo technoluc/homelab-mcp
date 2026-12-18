@@ -12,7 +12,11 @@ from unittest.mock import patch
 
 import core
 import proxmox_guest as g
-from test_proxmox_guest_check import Guest, KEY_BLOB, OTHER_BLOB, GENID, UUID, BOOT, bound, check
+import json
+import sqlite3
+
+from test_proxmox_guest_check import Guest, KEY_BLOB, OTHER_BLOB, GENID, UUID, BOOT, CONN, bound, check
+from test_proxmox_ops import GUEST
 
 
 class IdentityTests(unittest.TestCase):
@@ -132,3 +136,78 @@ class IdentityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PartialListingGuest(Guest):
+    """The cluster listing has an invalid row (degraded node): status partial."""
+    def run(self, host, args, timeout=30):
+        if args[1] == "get" and args[2] == "/cluster/resources":
+            self.runs.append(args)
+            return self.ok([{**GUEST, "status": self.state}, {"vmid": 205, "type": "qemu", "node": "no-such-node", "status": "running"}])
+        return super().run(host, args, timeout)
+
+
+class LiveSessionProofTests(unittest.TestCase):
+    """Second re-review: the boot_id is readable and stable, so alone it can be replayed. The proof is
+    the trusted host's live SSH session, which the guest must show while it is open."""
+    def setUp(self):
+        self.enterContext(patch.object(core, 'DATA', Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        g._clear_bindings()
+
+    def stored(self):
+        with core.transaction() as db:
+            g._bindings_table(db)
+            return [r[1] for r in db.execute('SELECT slot, vmid FROM guest_bindings').fetchall()]
+
+    def test_replayed_boot_id_without_the_live_session_binds_nothing(self):
+        # Root in a nominated guest copied the host key and learned the host's boot_id (journal, support
+        # bundle): both match, but it cannot show the server's fresh session to the real host.
+        guest = Guest(sessions="0 0 192.0.2.50:22 192.0.2.10:50021\n0 0 192.0.2.99:22 192.0.2.10:50022\n")
+        r = check(guest, 'failed_units', prebind=False)
+        self.assertEqual((r['status'], r['identity']['state']), ('target_not_authorized', 'verification_pending'))
+        self.assertEqual(guest.execs(), [])
+        self.assertEqual(self.stored(), [])
+
+    def test_unreadable_session_listing_decides_nothing(self):
+        r = check(Guest(sessions=""), 'failed_units', prebind=False)
+        self.assertEqual(r['identity']['state'], 'verification_pending')
+        self.assertEqual(self.stored(), [])
+
+    def test_partial_listing_drops_no_binding(self):
+        # VMID 205 is absent from a partial listing (its node is degraded), not deleted: its binding stays,
+        # so a clone holding its key meets identity_conflict instead of taking over.
+        g.bind(('1', 205), 'configured:node-c', {'uuid': '99999999-8888-4777-8666-555555555555', 'vmgenid': None}, g._fp(KEY_BLOB))
+        r = check(PartialListingGuest(), 'failed_units', prebind=False)
+        self.assertEqual(r['identity']['state'], 'identity_conflict')
+        self.assertEqual(self.stored(), [205])
+
+    def test_connection_matching(self):
+        conn = ("192.0.2.10", 50022, "192.0.2.50", 22)
+        self.assertTrue(g.connection_seen("0 0 192.0.2.50:22 192.0.2.10:50022 users:((sshd))\n", conn))
+        self.assertTrue(g.connection_seen("0 0 [::ffff:192.0.2.50]:22 [::ffff:192.0.2.10]:50022\n", conn))
+        self.assertFalse(g.connection_seen("0 0 192.0.2.10:50022 192.0.2.50:22\n", conn))  # reversed ends
+        self.assertFalse(g.connection_seen("0 0 192.0.2.50:22 192.0.2.10:5002\n", conn))
+        v6 = ("2001:db8::10", 40000, "2001:db8::50", 22)
+        self.assertTrue(g.connection_seen("0 0 [2001:db8::50]:22 [2001:db8::10]:40000\n", v6))
+        self.assertFalse(g.connection_seen("garbage\n\n0 0 x y\n", conn))
+
+    def test_host_session_parsing_and_failures(self):
+        ok = {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\n"}
+        with patch("core.run", return_value=ok) as run:
+            self.assertEqual(g.basis_session("configured:node-c"), {"conn": CONN, "boot": BOOT})
+        self.assertEqual(run.call_args.args, ("node-c", g.SESSION_ARGV))
+        for bad in ({"exit_code": 1, "output": ok["output"]}, {"exit_code": 0, "output": BOOT + "\n"},
+                    {"exit_code": 0, "output": "192.0.2.10 x 192.0.2.50 22\n" + BOOT + "\n"},
+                    {"exit_code": 0, "output": "a;b 1 c 2\n" + BOOT + "\n"}):
+            with patch("core.run", return_value=bad):
+                self.assertIsNone(g.basis_session("configured:node-c"), bad)
+        with patch("core.run", side_effect=sqlite3.OperationalError("locked")):
+            self.assertIsNone(g.basis_session("configured:node-c"))
+        self.assertIsNone(g.basis_session("other:x"))
+
+    def test_session_script_is_fixed_and_reads_only(self):
+        self.assertEqual(g.SESSION_ARGV[:2], ["sh", "-c"])
+        self.assertNotIn("sudo", g.SESSION_ARGV[2])
+        self.assertIn('"$SSH_CONNECTION"', g.SESSION_ARGV[2])
+        import proxmox_ops
+        self.assertTrue(any(r.fullmatch("\x00".join(g.CONN_ARGV)) for r in proxmox_ops.QGA_EXEC))

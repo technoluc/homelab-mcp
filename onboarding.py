@@ -389,18 +389,24 @@ def _prove(entry, host_key, tag):
     return code == 0 and out.strip() == '1'
 
 
-def _set_state(alias, state, only_from=None):
-    """False when the row is gone or no longer in only_from (revoked meanwhile): the caller must not report success."""
+def _set_state(alias, state, only_from=None, tag=None):
+    """False when the row is gone, no longer in only_from (revoked meanwhile) or belongs to another
+    registration (tag): the caller must not report success."""
     with core.transaction() as db:
         if only_from is None:
             return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias)).rowcount == 1
-        return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=? AND state=?', (state, alias, only_from)).rowcount == 1
+        return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=? AND state=? AND tag=?',
+                          (state, alias, only_from, tag)).rowcount == 1
 
 
-def _delete(alias):
+def _delete(alias, tag=None):
+    """Delete a registration; with tag only this installation's own row, never a later re-registration."""
     with core.transaction() as db:
         tables(db)
-        db.execute('DELETE FROM onboarded_hosts WHERE alias=?', (alias,))
+        if tag is None:
+            db.execute('DELETE FROM onboarded_hosts WHERE alias=?', (alias,))
+        else:
+            db.execute('DELETE FROM onboarded_hosts WHERE alias=? AND tag=?', (alias, tag))
 
 
 def execute(action_id, plan):
@@ -445,7 +451,7 @@ def execute(action_id, plan):
     try:
         claim.__enter__()
     except ValueError:
-        _delete(plan['alias'])
+        _delete(plan['alias'], tag)
         return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets geïnstalleerd.', 'blocked_busy')
     # The claim covers install and verification, so a revoke never mistakes a running install for an abandoned one.
     try:
@@ -461,24 +467,24 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                               input_data='restrict ' + key + ' ' + tag + '\n', claim=claim)
     except ValueError as e:
         outcome = {'start_uncertain': 'start_uncertain', 'timeout': 'unconfirmed'}.get(str(e), 'install_unconfirmed')
-        _set_state(plan['alias'], 'unverified', only_from='pending')
+        _set_state(plan['alias'], 'unverified', only_from='pending', tag=tag)
         return result(124, 'Installatie van de sleutel niet bevestigd (' + outcome + '). Niet opnieuw geprobeerd; de registratie blijft '
                            'onbruikbaar maar intrekbaar met prepare_host_offboarding.', outcome)
     word = (out.strip().splitlines() or [''])[-1]
     if code != 0 or word != 'INSTALLED':
-        _delete(plan['alias'])
+        _delete(plan['alias'], tag)
         return result(1, 'De gast weigerde de installatie (' + {'NO_USER': 'gebruiker ontbreekt of is root', 'UNSAFE': 'onveilige .ssh',
                                                                   'BAD_KEY': 'sleutel'}.get(word, 'onbekend') + ').', 'install_refused')
     core.job_update(action_id, 'verifying', details)
     if _prove(entry, t['host_key'], tag):
-        if not _set_state(plan['alias'], 'verified', only_from='pending'):
+        if not _set_state(plan['alias'], 'verified', only_from='pending', tag=tag):
             details['tag_installed'] = True
             return result(1, 'Sleutel geïnstalleerd en bewezen, maar de registratie is intussen ingetrokken. Verwijder de regel met '
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
         return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
-    _set_state(plan['alias'], 'unverified', only_from='pending')
+    _set_state(plan['alias'], 'unverified', only_from='pending', tag=tag)
     details['tag_installed'] = True
     return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
                      'intrekbaar met prepare_host_offboarding; niet opnieuw geprobeerd.', 'identity_unverified')

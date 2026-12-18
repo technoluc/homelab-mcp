@@ -139,7 +139,9 @@ def _resolve(cluster_slot, vmid, transport=None):
 
     raw = next((r for r in listed["rows"] if isinstance(r, dict) and r.get("vmid") == vmid), {})
     return {"c": c, "base": base, "prefix": prefix, "guest": guest, "tags": _tags(raw.get("tags")),
-            "instance": instance_of(cfg.get("data")), "vmids": frozenset(x["vmid"] for x in projected.get("guests", []))}
+            "instance": instance_of(cfg.get("data")),
+            # Only a complete listing may show that a guest is gone; a partial one drops no binding.
+            "vmids": frozenset(x["vmid"] for x in projected.get("guests", [])) if projected["status"] == "ok" else None}
 
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -260,12 +262,19 @@ def authorize(resolved):
 
 # ---- B3: instance identity bindings ----------------------------------------------------
 KNOWN_HOSTS = "/ssh/known_hosts"
-# One fixed read: the public host key (a hint, root in the guest can set it) and the kernel's random
-# boot_id. The proof is the boot_id: the same value must come back over SSH from the trusted host with
-# strict host-key checking, which only the machine holding the private key can answer.
+# Identity proof, in two fixed guest-agent reads under one claim:
+# 1. the public host key (a hint only: root in the guest can copy it) and the kernel's boot_id;
+# 2. the guest's established TCP connections, read while the server holds an SSH session open to the
+#    trusted host (strict host keys). That host reports the session's endpoints ($SSH_CONNECTION) only
+#    after the guest's answer is in. The client port is fresh for every check and known only to the
+#    machine that holds the private key, so a guest can only show that connection if it is that machine.
+#    A differing boot_id refutes; a connection that is not seen decides nothing (verification_pending).
 HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub", "/proc/sys/kernel/random/boot_id"]
-BOOT_ID_ARGV = ["cat", "/proc/sys/kernel/random/boot_id"]
-
+CONN_ARGV = ["ss", "-Htn", "state", "established"]
+SESSION_HOLD = 8        # seconds the trusted-host session stays open
+SESSION_SETTLE = 1.0    # seconds before the guest read, so the session is established
+SESSION_ARGV = ["sh", "-c", 'printf "%s\\n" "$SSH_CONNECTION"; cat /proc/sys/kernel/random/boot_id; sleep ' + str(SESSION_HOLD)]
+_ADDR = re.compile(r"[0-9A-Fa-f:.]{2,45}")
 
 def _bindings_table(db):
     db.execute("CREATE TABLE IF NOT EXISTS guest_bindings (slot TEXT NOT NULL, vmid INTEGER NOT NULL, basis TEXT NOT NULL, "
@@ -303,26 +312,73 @@ def configured_host_keys(host):
     return _ed25519_blobs(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else []
 
 
-def basis_boot_id(basis):
-    """boot_id read over SSH from the authorising host itself: strict known_hosts for a configured host,
-    the pinned registry key for an onboarded one. None when unavailable."""
+def basis_session(basis):
+    """Hold one SSH session open on the authorising host itself (strict known_hosts for a configured host,
+    the pinned registry key for an onboarded one) and return what that host saw: {"conn": (client address,
+    client port, server address, server port), "boot": boot_id}, or None. Blocks for SESSION_HOLD seconds."""
+    import sqlite3
     kind, _, name = basis.partition(":")
     try:
         if kind == "configured":
-            r = core.run(name, BOOT_ID_ARGV, timeout=15)
+            r = core.run(name, SESSION_ARGV, timeout=SESSION_HOLD + 20)
             code, out = r.get("exit_code"), r.get("output", "")
         elif kind == "onboarded":
             import onboarding
+            import shlex
             entry = onboarding.registered(name)
             if entry["state"] != "verified":
                 return None
-            code, out = onboarding._ssh(entry, " ".join(BOOT_ID_ARGV), timeout=15)
+            code, out = onboarding._ssh(entry, shlex.join(SESSION_ARGV), timeout=SESSION_HOLD + 20)
         else:
             return None
-    except (ValueError, OSError):
+    except (ValueError, OSError, sqlite3.Error):
         return None
-    value = str(out).strip().lower()
-    return value if code == 0 and _UUID.fullmatch(value) else None
+    lines = [l.strip() for l in str(out).splitlines() if l.strip()]
+    if code != 0 or len(lines) != 2 or not _UUID.fullmatch(lines[1]):
+        return None
+    f = lines[0].split()
+    if len(f) != 4 or not (_ADDR.fullmatch(f[0]) and _ADDR.fullmatch(f[2]) and f[1].isdigit() and f[3].isdigit()):
+        return None
+    return {"conn": (_norm(f[0]), int(f[1]), _norm(f[2]), int(f[3])), "boot": lines[1].lower()}
+
+
+def _norm(address):
+    a = address.strip("[]").split("%", 1)[0].lower()
+    return a[7:] if a.startswith("::ffff:") and "." in a else a
+
+
+def _endpoint(text):
+    host, _, port = text.rpartition(":")
+    return (_norm(host), int(port)) if host and port.isdigit() else None
+
+
+def connection_seen(ss_out, conn):
+    """True when the guest's `ss -Htn state established` lists exactly the trusted host's session
+    (local = server end, peer = client end)."""
+    client, cport, server, sport = conn
+    for line in str(ss_out).splitlines():
+        f = line.split()
+        if len(f) >= 4 and _endpoint(f[2]) == (server, sport) and _endpoint(f[3]) == (client, cport):
+            return True
+    return False
+
+
+def prove_same_machine(basis, guest_read, guest_boot):
+    """'proven', 'refuted' (another machine) or None (no decision). guest_read(argv) runs one fixed
+    guest-agent read and returns its output or None; it runs while the trusted-host session is open."""
+    import threading
+    seen = {}
+    t = threading.Thread(target=lambda: seen.update(host=basis_session(basis)), daemon=True)
+    t.start()
+    time.sleep(SESSION_SETTLE)
+    guest = guest_read(CONN_ARGV)
+    t.join(SESSION_HOLD + 30)
+    host = None if t.is_alive() else seen.get("host")
+    if host is None:
+        return None
+    if host["boot"] != guest_boot:
+        return "refuted"
+    return "proven" if guest is not None and connection_seen(guest, host["conn"]) else None
 
 
 def basis_of(resolved):
@@ -396,18 +452,20 @@ def verify_identity(resolved):
     prior = acquire(resolved, key, owner="identity")
     if prior:
         return {"state": "verification_pending", "basis": basis, "reason": REASONS.get(prior.get("state"), "command_in_progress")}
-    keep = None
-    try:
+    keep = [None]
+
+    def read(argv):
+        """One fixed guest-agent read under the claim: (output or None, reason)."""
         try:
-            started = proxmox_ops.qga_exec(resolved["c"], base["node"], base["vmid"], HOST_KEY_ARGV)
+            started = proxmox_ops.qga_exec(resolved["c"], base["node"], base["vmid"], argv)
         except ValueError:
-            return {"state": "verification_pending", "basis": basis, "reason": "unsupported_target"}
+            return None, "unsupported_target"
         if started["status"] == "unknown":
-            keep = {"state": "start_uncertain", "pid": None}
-            return {"state": "verification_pending", "basis": basis, "reason": "start_outcome_unknown"}
+            keep[0] = {"state": "start_uncertain", "pid": None}
+            return None, "start_outcome_unknown"
         pid = (started.get("data") or {}).get("pid") if started["status"] == "ok" and isinstance(started.get("data"), dict) else None
         if type(pid) is not int or pid < 0:
-            return {"state": "verification_pending", "basis": basis, "reason": "agent_not_responding"}
+            return None, "agent_not_responding"
         deadline = time.monotonic() + DEADLINE_SECONDS
         while True:
             r = proxmox_ops._pvesh(resolved["c"], _status_args(resolved, pid), timeout=POLL_TIMEOUT)
@@ -415,36 +473,43 @@ def verify_identity(resolved):
             if data is not None and data.get("exited") in (1, True):
                 break
             if time.monotonic() >= deadline:
-                keep = {"state": "timeout", "pid": pid}
-                return {"state": "verification_pending", "basis": basis, "reason": "timeout"}
+                keep[0] = {"state": "timeout", "pid": pid}
+                return None, "timeout"
             time.sleep(POLL_SECONDS)
+        return (data.get("out-data") if isinstance(data.get("out-data"), str) and data.get("exitcode") == 0 else ""), None
+
+    try:
+        out, why = read(HOST_KEY_ARGV)
+        if out is None:
+            return {"state": "verification_pending", "basis": basis, "reason": why}
+        seen = _ed25519_blobs(out)
+        guest_boot = [l.strip().lower() for l in out.splitlines() if _UUID.fullmatch(l.strip())]
+        if len(seen) != 1 or len(guest_boot) != 1:
+            return {"state": "verification_pending", "basis": basis, "reason": "no readable host key or boot id"}
+        fp = _fp(seen[0])
+        if fp not in {_fp(b) for b in trusted}:
+            unbind(key)
+            return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
+                    "reason": "the guest's host key differs from the trusted key (another machine, reused VMID or re-installed guest)"}
+        # The public key alone proves nothing (root in the guest can copy it): the guest must show the
+        # trusted host's live SSH session, see prove_same_machine.
+        proof = prove_same_machine(basis, lambda argv: read(argv)[0] if keep[0] is None else None, guest_boot[0])
     finally:
-        _release(key, keep)
-    out = data.get("out-data") if isinstance(data.get("out-data"), str) and data.get("exitcode") == 0 else ""
-    seen = _ed25519_blobs(out)
-    guest_boot = [l.strip().lower() for l in out.splitlines() if _UUID.fullmatch(l.strip())]
-    if len(seen) != 1 or len(guest_boot) != 1:
-        return {"state": "verification_pending", "basis": basis, "reason": "no readable host key or boot id"}
-    fp = _fp(seen[0])
-    if fp not in {_fp(b) for b in trusted}:
-        unbind(key)
-        return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
-                "reason": "the guest's host key differs from the trusted key (another machine, reused VMID or re-installed guest)"}
-    # The public key alone proves nothing (root in the guest can copy it). Proof of possession: the trusted
-    # host, reached over SSH with strict host-key checking, reports the same random boot_id as the guest.
-    host_boot = basis_boot_id(basis)
-    if host_boot is None:
-        return {"state": "verification_pending", "basis": basis, "reason": "trusted host not reachable over SSH"}
-    if host_boot != guest_boot[0]:
+        _release(key, keep[0])
+    if proof == "refuted":
         unbind(key)
         return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
                 "reason": "the guest is not the machine that holds the trusted key (boot id differs)"}
+    if proof != "proven":
+        return {"state": "verification_pending", "basis": basis,
+                "reason": "trusted host's live session not confirmed in the guest (unreachable or not the same machine); retry"}
     with core.transaction() as db:
         _bindings_table(db)
         db.execute("BEGIN IMMEDIATE")
         other = db.execute("SELECT slot, vmid FROM guest_bindings WHERE key_fp=? AND NOT (slot=? AND vmid=?)", (fp, *key)).fetchall()
         # A binding whose guest no longer exists in this cluster is stale (deleted, or restored elsewhere).
-        stale = [o for o in other if o[0] == key[0] and o[1] not in resolved.get("vmids", frozenset({o[1]}))]
+        listed = resolved.get("vmids")
+        stale = [o for o in other if listed is not None and o[0] == key[0] and o[1] not in listed]
         for o in stale:
             db.execute("DELETE FROM guest_bindings WHERE slot=? AND vmid=?", o)
         other = [o for o in other if o not in stale]

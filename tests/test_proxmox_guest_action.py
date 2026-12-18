@@ -9,7 +9,7 @@ import core
 import proxmox_ops as p
 import proxmox_guest as g
 import proxmox_guest_action as a
-from test_proxmox_guest_check import Guest, SSH_CFG, KEY_BLOB, BOOT, bound
+from test_proxmox_guest_check import Guest, SSH_CFG, KEY_BLOB, BOOT, CONN, bound
 
 
 class ActionGuest(Guest):
@@ -21,7 +21,7 @@ class ActionGuest(Guest):
         self.current = None
 
     def run(self, host, args, timeout=30):
-        if self.key_read or (args[1] == 'create' and args[3:-2][1::2] == g.HOST_KEY_ARGV):
+        if self.key_read or self.conn_read or (args[1] == 'create' and args[3:-2][1::2] in (g.HOST_KEY_ARGV, g.CONN_ARGV)):
             return super().run(host, args, timeout)  # identity re-verification read
         if args[1] == 'create' and args[2].endswith('/agent/exec'):
             self.runs.append(args)
@@ -53,7 +53,8 @@ class Base(unittest.TestCase):
         self.env = {**SSH_CFG, 'HOMELAB_QGA_ACTIONS': 'restart'}
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
         self.enterContext(patch.object(g, 'configured_host_keys', return_value=[KEY_BLOB]))
-        self.enterContext(patch.object(g, 'basis_boot_id', return_value=BOOT))
+        self.enterContext(patch.object(g, 'SESSION_SETTLE', 0))
+        self.enterContext(patch.object(g, 'basis_session', return_value={'conn': CONN, 'boot': BOOT}))
         bound()  # identity verified earlier; the identity tests cover verification itself
 
     def guest_env(self, guest, **env):

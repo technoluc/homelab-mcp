@@ -104,7 +104,8 @@ QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
     r"cat /proc/loadavg /proc/meminfo",
     r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager",
     r"cat /etc/ssh/ssh_host_ed25519_key\.pub",
-    r"cat /etc/ssh/ssh_host_ed25519_key\.pub /proc/sys/kernel/random/boot_id"))
+    r"cat /etc/ssh/ssh_host_ed25519_key\.pub /proc/sys/kernel/random/boot_id",
+    r"ss -Htn state established"))
 # Card-bound guest actions (proxmox_guest_action). Only qga_action builds these; qga_exec
 # and the read-only diagnostic profiles can never produce them.
 QGA_ACTION=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
