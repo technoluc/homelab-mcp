@@ -53,14 +53,20 @@ complete, commented example.
 | `diagnostics.cidrs` / `dns_suffixes` | Default diagnostic target policy. Only private, loopback or CGNAT IPv4 ranges. |
 
 Guest-agent diagnostics (`proxmox_guest_check`) are governed by one central
-environment policy, not per guest: `HOMELAB_QGA_PROFILES` lists the enabled
-profiles (empty, the default, disables them; an unknown entry disables all).
-The guest agent runs commands as root inside the guest, so enabling a profile
-is an owner trust decision. `journal_tail` carries the most risk: its
-redaction is best-effort pattern matching, so enable it only where logs are
-known not to carry secrets. Which guests the enabled profiles may reach is a
+environment policy, not per guest: `HOMELAB_QGA_PROFILES`. Unset or empty
+enables the five fixed read-only profiles (`failed_units`, `service_status`,
+`listening_ports`, `resources`, `readiness`); `none` disables them; a list
+enables exactly those; an unknown entry disables all. The guest agent runs
+commands as root inside the guest. `journal_tail` carries the most risk (its
+redaction is best-effort pattern matching) and is only enabled when listed
+explicitly. Which guests the enabled profiles may reach is a
 second central value, `HOMELAB_QGA_TARGETS`: `configured` (the default: guests
-that are configured managed hosts, the existing authorisation), `tag:<name>`
+nominated by a configured managed host or a verified onboarding, and only
+after their instance identity is verified: the guest's host key, read once
+through the agent, must equal the key the server already trusts, bound to the
+hypervisor's SMBIOS UUID and VM generation ID; a clone, restore, rollback or
+reused VMID is re-verified automatically and a different key is refused),
+`tag:<name>`
 (guests carrying that Proxmox tag, set by the owner on the hypervisor), `all`
 (every running QEMU guest with an agent in the configured clusters) or `none`;
 anything else disables every target. The Proxmox tag `mcp-qga-deny` always

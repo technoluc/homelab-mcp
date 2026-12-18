@@ -90,11 +90,21 @@ def check(guest, profile, policy="failed_units,service_status,listening_ports,re
 
 
 class PolicyTests(unittest.TestCase):
-    def test_default_off_and_no_guest_contact(self):
+    def test_off_switch_and_no_guest_contact(self):
         guest = Guest()
-        result = check(guest, "failed_units", policy="")
+        result = check(guest, "failed_units", policy="none")
         self.assertEqual(result["status"], "policy_disabled")
         self.assertEqual(guest.runs, [])
+
+    def test_default_is_five_read_only_profiles_without_journal(self):
+        with patch.dict(p.os.environ, {}, clear=True):
+            self.assertEqual(g.enabled_profiles(), frozenset({"failed_units", "service_status", "listening_ports", "resources", "readiness"}))
+        self.assertEqual(check(Guest(out=FAILED), "failed_units", policy="")["status"], "ok")
+        guest = Guest(out=JOURNAL)
+        self.assertEqual(check(guest, "journal_tail", policy="", unit="app.service")["status"], "policy_disabled")
+        self.assertEqual(guest.runs, [])
+        with patch.dict(p.os.environ, {"HOMELAB_QGA_PROFILES": "failed_units,typo"}, clear=True):
+            self.assertEqual(g.enabled_profiles(), frozenset())
 
     def test_journal_needs_explicit_policy_entry(self):
         guest = Guest(out=JOURNAL)

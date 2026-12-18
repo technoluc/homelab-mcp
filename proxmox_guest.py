@@ -192,7 +192,7 @@ def guest_info(cluster_slot, vmid, sections=None):
 
 
 # ---- A2: fixed diagnostic profiles (v0.14 candidate) --------------------------------
-# One central owner policy, default off: HOMELAB_QGA_PROFILES lists enabled profiles.
+# One central owner policy: HOMELAB_QGA_PROFILES (unset = the five read-only profiles, none = off).
 # The guest agent runs commands as root inside the guest, so enabling it is an owner
 # trust decision; root SSH to the hypervisor does not imply it. No per-guest config.
 import os
@@ -503,9 +503,19 @@ REASONS = {"timeout": "previous_command_may_still_run", "start_uncertain": "prev
            "interrupted": "previous_command_interrupted_by_restart"}
 
 
+DEFAULT_PROFILES = frozenset(PROFILES) - {"journal_tail"}
+
+
 def enabled_profiles():
-    raw = [x.strip() for x in os.getenv(POLICY_ENV, "").split(",") if x.strip()]
-    # Any unknown entry disables everything: a typo must never widen or silently shrink scope.
+    """Unset or empty: the five fixed read-only profiles (journal_tail only when listed explicitly);
+    'none': off; a list: exactly those. Any unknown entry disables everything: a typo must never
+    widen or silently shrink scope. Targets still need a verified instance identity (B3)."""
+    value = os.getenv(POLICY_ENV, "").strip().lower()
+    if not value:
+        return DEFAULT_PROFILES
+    if value == "none":
+        return frozenset()
+    raw = [x.strip() for x in value.split(",") if x.strip()]
     return frozenset(raw) if raw and all(x in PROFILES for x in raw) else frozenset()
 
 
