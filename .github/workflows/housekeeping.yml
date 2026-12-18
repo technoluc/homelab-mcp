@@ -1,0 +1,54 @@
+# Removes temporary CI probe branches (claude/ci-probe-*) that are provably redundant:
+# every commit beyond the other branches is patch-identical to one elsewhere or only
+# changes the CI push trigger line (scripts/stale_probe_refs.py). Branches with an open
+# pull request are kept. CI evidence stays: Actions runs are not deleted with a branch.
+# The step summary lists each deleted branch with its last commit.
+name: housekeeping
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List only, delete nothing
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  probes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Redundant probe branches
+        id: list
+        run: |
+          set -eu
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          python3 scripts/stale_probe_refs.py --prefix claude/ci-probe- > "$RUNNER_TEMP/redundant.txt"
+          cat "$RUNNER_TEMP/redundant.txt"
+      - name: Delete (scheduled run, or a manual run with dry_run off)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -eu
+          echo "### Probe branch housekeeping" >> "$GITHUB_STEP_SUMMARY"
+          while read -r branch sha; do
+            [ -n "$branch" ] || continue
+            case "$branch" in claude/ci-probe-*) ;; *) echo "refusing $branch"; exit 1 ;; esac
+            open=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${branch}" --jq length)
+            if [ "$open" != 0 ]; then echo "- kept $branch (open pull request)" >> "$GITHUB_STEP_SUMMARY"; continue; fi
+            if [ "$DRY_RUN" = true ]; then echo "- would delete $branch at $sha" >> "$GITHUB_STEP_SUMMARY"; continue; fi
+            # Only if the branch still points at the verified commit.
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq .object.sha)
+            if [ "$current" != "$sha" ]; then echo "- kept $branch (moved)" >> "$GITHUB_STEP_SUMMARY"; continue; fi
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${branch}"
+            echo "- deleted $branch at $sha" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/redundant.txt"

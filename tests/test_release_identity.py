@@ -27,13 +27,31 @@ class ReleaseIdentityWiringTests(unittest.TestCase):
         # Late in the stage: a new commit must not invalidate the dependency layers.
         self.assertGreater(stage.index("ARG HOMELAB_SOFTWARE_COMMIT"), stage.index("pip check"))
 
-    def test_release_passes_the_tagged_commit(self):
-        self.assertIn("HOMELAB_SOFTWARE_COMMIT=${{ github.sha }}", self.release)
-        self.assertRegex(self.release, r"tags: \['v\*\.\*\.\*'\]")
+    def test_release_passes_the_released_commit(self):
+        # One planned commit everywhere: checkout, build argument, verification and tag.
+        publish = self.release[self.release.index("  publish:"):]
+        self.assertIn("ref: ${{ needs.plan.outputs.sha }}", publish)
+        self.assertIn("HOMELAB_SOFTWARE_COMMIT=${{ needs.plan.outputs.sha }}", publish)
+        self.assertIn('verify_release_image.py --sha "$SHA"', publish)
+        self.assertIn('-f sha="$SHA"', publish)
+        self.assertIn("SHA: ${{ needs.plan.outputs.sha }}", publish)
+        self.assertRegex(self.release, r"tags: \['v\*\.\*\.\*'\]")  # manual tag fallback kept
 
     def test_release_build_args_are_inside_the_build_step(self):
-        step = self.release[self.release.index("id: build"):self.release.index("name: Digest")]
+        step = self.release[self.release.index("id: build"):self.release.index("name: Verify the published image")]
         self.assertIn("build-args:", step)
+        self.assertIn("provenance: true", step)
+        self.assertIn("platforms: linux/amd64,linux/arm64", step)
+
+    def test_publish_is_gated_and_least_privilege(self):
+        plan = self.release[self.release.index("  plan:"):self.release.index("  publish:")]
+        publish = self.release[self.release.index("  publish:"):]
+        self.assertIn("environment: release", publish)
+        self.assertNotIn("write", plan)
+        self.assertIn("contents: read\n", self.release[:self.release.index("jobs:")])
+        # The tag is created only after verification, never moved.
+        self.assertLess(publish.index("Verify the published image"), publish.index("Create the version tag"))
+        self.assertNotIn("--force", publish)
 
 
 if __name__ == "__main__":
