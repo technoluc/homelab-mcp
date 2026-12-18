@@ -1,0 +1,2536 @@
+{
+ "approval_path": {
+  "action_status": "direct",
+  "app_backup": "direct",
+  "app_backup_verify": "direct",
+  "app_data_baseline": "direct",
+  "app_data_compare": "direct",
+  "approval_card": "card",
+  "approval_decide": "direct",
+  "approval_inbox": "direct",
+  "approval_link": "direct",
+  "approval_renew_shell": "card",
+  "arcane_inventory": "direct",
+  "audit_log": "direct",
+  "auth_check": "direct",
+  "binary_info": "direct",
+  "coolify_app_configure": "card",
+  "coolify_app_env": "direct",
+  "coolify_app_secret_link": "direct",
+  "coolify_app_secret_status": "direct",
+  "coolify_batch_discover": "direct",
+  "coolify_batch_prepare": "card",
+  "coolify_configure_service": "card",
+  "coolify_create_service": "card",
+  "coolify_deploy_service": "card",
+  "coolify_deployment_logs": "direct",
+  "coolify_deployment_status": "direct",
+  "coolify_list_applications": "direct",
+  "coolify_list_deployments": "direct",
+  "coolify_list_services": "direct",
+  "coolify_list_targets": "direct",
+  "coolify_provision_status": "direct",
+  "coolify_service_status": "direct",
+  "coolify_update": "card",
+  "cup_list_updates": "direct",
+  "diagnostic_exec": "direct",
+  "docker_containers": "direct",
+  "docker_exec_diagnostic": "direct",
+  "docker_inspect": "direct",
+  "docker_logs": "direct",
+  "docker_network_inspect": "direct",
+  "docker_stats": "direct",
+  "file_download": "card",
+  "file_download_page": "direct",
+  "file_download_part": "direct",
+  "file_download_result": "direct",
+  "file_ingress_probe": "direct",
+  "file_upload": "card",
+  "file_upload_link": "direct",
+  "file_upload_link_status": "direct",
+  "file_upload_page": "direct",
+  "filesystem_capacity": "direct",
+  "filesystem_probe": "direct",
+  "homelab_action_cancel_confirm": "direct",
+  "homelab_action_cancel_offer": "direct",
+  "homelab_active_transfer_stop_confirm": "direct",
+  "homelab_active_transfer_stop_offer": "direct",
+  "homelab_batch_candidates": "direct",
+  "homelab_center_page": "direct",
+  "homelab_center_refresh": "direct",
+  "homelab_control_center": "direct",
+  "homelab_host_health": "direct",
+  "homelab_igir_browse": "direct",
+  "homelab_igir_latest": "direct",
+  "homelab_igir_read": "direct",
+  "homelab_job_evidence": "direct",
+  "homelab_job_output_page": "direct",
+  "homelab_job_postflight": "direct",
+  "homelab_migration_evidence": "direct",
+  "homelab_service_detail": "direct",
+  "homelab_service_endpoint": "direct",
+  "homelab_service_manager": "direct",
+  "homelab_service_runtime": "direct",
+  "homelab_specialist_page": "direct",
+  "homelab_transfer_cancel_confirm": "direct",
+  "homelab_transfer_cancel_offer": "direct",
+  "http_probe": "direct",
+  "infra_dependencies": "direct",
+  "infra_find_service": "direct",
+  "infra_health": "direct",
+  "infra_impact": "direct",
+  "infra_inventory": "direct",
+  "infra_refresh": "direct",
+  "job_dashboard": "direct",
+  "job_notification_claim": "direct",
+  "job_notification_result": "direct",
+  "job_output_download": "direct",
+  "job_output_page": "direct",
+  "job_output_runs": "direct",
+  "job_progress": "direct",
+  "job_wait": "direct",
+  "jobs_list": "direct",
+  "list_servers": "direct",
+  "mobile_native_check": "direct",
+  "mobile_ui_check": "direct",
+  "mount_diagnose": "direct",
+  "network_diagnose": "direct",
+  "node_diagnostic": "direct",
+  "node_diagnostic_batch": "direct",
+  "performance_summary": "direct",
+  "prepare_container_action": "card",
+  "prepare_container_remove": "card",
+  "prepare_proxmox_power": "card",
+  "prepare_proxmox_vm": "card",
+  "process_inspect": "direct",
+  "proxmox_inventory": "direct",
+  "proxmox_node_io": "direct",
+  "proxmox_vm_preflight": "direct",
+  "proxy_diagnose": "direct",
+  "qnap_igir_list": "direct",
+  "qnap_igir_read": "direct",
+  "qnap_igir_status": "direct",
+  "qnap_status": "direct",
+  "readonly_exec_command": "direct",
+  "routine_backup_volume": "direct",
+  "routine_policy_status": "direct",
+  "routine_test_image": "direct",
+  "routine_test_restore": "direct",
+  "routine_verify_backup": "direct",
+  "server_capabilities": "direct",
+  "server_status": "direct",
+  "service_diagnose": "direct",
+  "ssh_check": "direct",
+  "ssh_exec": "card",
+  "ssh_exec_file": "card",
+  "sudo_exec": "card",
+  "system_health": "direct",
+  "test_container_run": "direct",
+  "tls_check": "direct",
+  "topology_discover": "direct",
+  "traefik_config": "direct",
+  "transfer_session_status": "direct",
+  "workflow_collect": "direct",
+  "workflow_control": "direct",
+  "workflow_list": "direct",
+  "workflow_open": "direct",
+  "workflow_status": "direct"
+ },
+ "readonly_profile": {
+  "node-a|elevate=False|container=None|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "node-a|elevate=False|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "node-a|elevate=False|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=None|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=None|cat /var/log/syslog | tail -n 50": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; cat /var/log/syslog | tail -n 50"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "node-a|elevate=False|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=None|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|df -h | sort -k5": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; df -h | sort -k5"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|dmesg | tail": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; dmesg | tail"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "node-a|elevate=False|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "node-a|elevate=False|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker inspect --format '{{.State.Status}}' web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "node-a|elevate=False|container=None|docker logs --tail 20 web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker logs --tail 20 web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|docker ps": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|docker ps -a --format '{{.Names}}'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps -a --format '{{.Names}}'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "node-a|elevate=False|container=None|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "node-a|elevate=False|container=None|docker stats --no-stream": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker stats --no-stream"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|du -sh /srv": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; du -sh /srv"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "node-a|elevate=False|container=None|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "node-a|elevate=False|container=None|find / -name x": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; find / -name x"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "node-a|elevate=False|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; grep -i error /var/log/syslog | head -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|ip route": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ip route"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "node-a|elevate=False|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; journalctl -u nginx.service --no-pager -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|jq . /tmp/a.json": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; jq . /tmp/a.json"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|ls\nid": {
+   "refused": "One line only"
+  },
+  "node-a|elevate=False|container=None|ls 'a;b'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls 'a;b'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|ls -la /var/log": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls -la /var/log"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "node-a|elevate=False|container=None|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "node-a|elevate=False|container=None|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "node-a|elevate=False|container=None|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "node-a|elevate=False|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=None|ps aux": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ps aux"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|ss -tlnp": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ss -tlnp"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|stat /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; stat /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "node-a|elevate=False|container=None|systemctl status nginx": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; systemctl status nginx"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=None|timeout 5 ls /": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; timeout 5 ls /"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "node-a|elevate=False|container=None|uptime": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; uptime"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=None|wc -l /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; wc -l /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "node-a|elevate=False|container=web|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "node-a|elevate=False|container=web|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=web|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=web|cat /var/log/syslog | tail -n 50": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "cat /var/log/syslog | tail -n 50"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "node-a|elevate=False|container=web|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=web|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|df -h | sort -k5": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "df -h | sort -k5"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|dmesg | tail": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "dmesg | tail"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "node-a|elevate=False|container=web|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "node-a|elevate=False|container=web|docker inspect --format '{{.State.Status}}' web": {
+   "refused": "docker is not available inside a container"
+  },
+  "node-a|elevate=False|container=web|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "node-a|elevate=False|container=web|docker logs --tail 20 web": {
+   "refused": "docker is not available inside a container"
+  },
+  "node-a|elevate=False|container=web|docker ps": {
+   "refused": "docker is not available inside a container"
+  },
+  "node-a|elevate=False|container=web|docker ps -a --format '{{.Names}}'": {
+   "refused": "docker is not available inside a container"
+  },
+  "node-a|elevate=False|container=web|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "node-a|elevate=False|container=web|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "node-a|elevate=False|container=web|docker stats --no-stream": {
+   "refused": "docker is not available inside a container"
+  },
+  "node-a|elevate=False|container=web|du -sh /srv": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "du -sh /srv"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "node-a|elevate=False|container=web|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "node-a|elevate=False|container=web|find / -name x": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "find / -name x"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "node-a|elevate=False|container=web|grep -i error /var/log/syslog | head -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "grep -i error /var/log/syslog | head -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|ip route": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "ip route"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "node-a|elevate=False|container=web|journalctl -u nginx.service --no-pager -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "journalctl -u nginx.service --no-pager -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|jq . /tmp/a.json": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "jq . /tmp/a.json"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|ls\nid": {
+   "refused": "One line only"
+  },
+  "node-a|elevate=False|container=web|ls 'a;b'": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "ls 'a;b'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|ls -la /var/log": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "ls -la /var/log"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "node-a|elevate=False|container=web|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "node-a|elevate=False|container=web|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "node-a|elevate=False|container=web|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "node-a|elevate=False|container=web|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "node-a|elevate=False|container=web|ps aux": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "ps aux"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|ss -tlnp": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "ss -tlnp"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|stat /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "stat /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "node-a|elevate=False|container=web|systemctl status nginx": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "systemctl status nginx"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=False|container=web|timeout 5 ls /": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "timeout 5 ls /"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "node-a|elevate=False|container=web|uptime": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "uptime"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=False|container=web|wc -l /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "docker",
+      "exec",
+      "web",
+      "sh",
+      "-c",
+      "wc -l /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "node-a|elevate=True|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "node-a|elevate=True|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "node-a|elevate=True|container=None|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "node-a|elevate=True|container=None|cat /var/log/syslog | tail -n 50": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; cat /var/log/syslog | tail -n 50"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "node-a|elevate=True|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "node-a|elevate=True|container=None|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|df -h | sort -k5": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; df -h | sort -k5"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|dmesg | tail": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; dmesg | tail"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "node-a|elevate=True|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "node-a|elevate=True|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker inspect --format '{{.State.Status}}' web"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "node-a|elevate=True|container=None|docker logs --tail 20 web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker logs --tail 20 web"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|docker ps": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|docker ps -a --format '{{.Names}}'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps -a --format '{{.Names}}'"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "node-a|elevate=True|container=None|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "node-a|elevate=True|container=None|docker stats --no-stream": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker stats --no-stream"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|du -sh /srv": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; du -sh /srv"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "node-a|elevate=True|container=None|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "node-a|elevate=True|container=None|find / -name x": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; find / -name x"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "node-a|elevate=True|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; grep -i error /var/log/syslog | head -n 20"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|ip route": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ip route"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "node-a|elevate=True|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; journalctl -u nginx.service --no-pager -n 20"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|jq . /tmp/a.json": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; jq . /tmp/a.json"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|ls\nid": {
+   "refused": "One line only"
+  },
+  "node-a|elevate=True|container=None|ls 'a;b'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls 'a;b'"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|ls -la /var/log": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls -la /var/log"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "node-a|elevate=True|container=None|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "node-a|elevate=True|container=None|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "node-a|elevate=True|container=None|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "node-a|elevate=True|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "node-a|elevate=True|container=None|ps aux": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ps aux"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|ss -tlnp": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ss -tlnp"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|stat /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; stat /etc/hosts"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "node-a|elevate=True|container=None|systemctl status nginx": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; systemctl status nginx"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "node-a|elevate=True|container=None|timeout 5 ls /": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; timeout 5 ls /"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "node-a|elevate=True|container=None|uptime": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; uptime"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "node-a|elevate=True|container=None|wc -l /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; wc -l /etc/hosts"
+     ],
+     "elevate": true,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "pve-1|elevate=False|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "pve-1|elevate=False|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "pve-1|elevate=False|container=None|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "pve-1|elevate=False|container=None|cat /var/log/syslog | tail -n 50": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; cat /var/log/syslog | tail -n 50"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "pve-1|elevate=False|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "pve-1|elevate=False|container=None|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|df -h | sort -k5": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; df -h | sort -k5"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|dmesg | tail": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; dmesg | tail"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "pve-1|elevate=False|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "pve-1|elevate=False|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker inspect --format '{{.State.Status}}' web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "pve-1|elevate=False|container=None|docker logs --tail 20 web": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker logs --tail 20 web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|docker ps": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|docker ps -a --format '{{.Names}}'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker ps -a --format '{{.Names}}'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "pve-1|elevate=False|container=None|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "pve-1|elevate=False|container=None|docker stats --no-stream": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; docker stats --no-stream"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|du -sh /srv": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; du -sh /srv"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "pve-1|elevate=False|container=None|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "pve-1|elevate=False|container=None|find / -name x": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; find / -name x"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "pve-1|elevate=False|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; grep -i error /var/log/syslog | head -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|ip route": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ip route"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "pve-1|elevate=False|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; journalctl -u nginx.service --no-pager -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|jq . /tmp/a.json": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; jq . /tmp/a.json"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|ls\nid": {
+   "refused": "One line only"
+  },
+  "pve-1|elevate=False|container=None|ls 'a;b'": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls 'a;b'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|ls -la /var/log": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ls -la /var/log"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "pve-1|elevate=False|container=None|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "pve-1|elevate=False|container=None|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "pve-1|elevate=False|container=None|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "pve-1|elevate=False|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "pve-1|elevate=False|container=None|ps aux": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ps aux"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|ss -tlnp": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; ss -tlnp"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|stat /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; stat /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "pve-1|elevate=False|container=None|systemctl status nginx": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; systemctl status nginx"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "pve-1|elevate=False|container=None|timeout 5 ls /": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; timeout 5 ls /"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "pve-1|elevate=False|container=None|uptime": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; uptime"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "pve-1|elevate=False|container=None|wc -l /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "bash",
+      "-c",
+      "set -o pipefail; wc -l /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "qnap|elevate=False|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "qnap|elevate=False|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "qnap|elevate=False|container=None|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "qnap|elevate=False|container=None|cat /var/log/syslog | tail -n 50": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "cat /var/log/syslog | tail -n 50"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "qnap|elevate=False|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "qnap|elevate=False|container=None|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|df -h | sort -k5": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "df -h | sort -k5"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|dmesg | tail": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "dmesg | tail"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "qnap|elevate=False|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "qnap|elevate=False|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "docker inspect --format '{{.State.Status}}' web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "qnap|elevate=False|container=None|docker logs --tail 20 web": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "docker logs --tail 20 web"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|docker ps": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "docker ps"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|docker ps -a --format '{{.Names}}'": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "docker ps -a --format '{{.Names}}'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "qnap|elevate=False|container=None|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "qnap|elevate=False|container=None|docker stats --no-stream": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "docker stats --no-stream"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|du -sh /srv": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "du -sh /srv"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "qnap|elevate=False|container=None|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "qnap|elevate=False|container=None|find / -name x": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "find / -name x"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "qnap|elevate=False|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "grep -i error /var/log/syslog | head -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|ip route": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "ip route"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "qnap|elevate=False|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "journalctl -u nginx.service --no-pager -n 20"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|jq . /tmp/a.json": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "jq . /tmp/a.json"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|ls\nid": {
+   "refused": "One line only"
+  },
+  "qnap|elevate=False|container=None|ls 'a;b'": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "ls 'a;b'"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|ls -la /var/log": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "ls -la /var/log"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "qnap|elevate=False|container=None|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "qnap|elevate=False|container=None|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "qnap|elevate=False|container=None|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "qnap|elevate=False|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "qnap|elevate=False|container=None|ps aux": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "ps aux"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|ss -tlnp": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "ss -tlnp"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|stat /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "stat /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "qnap|elevate=False|container=None|systemctl status nginx": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "systemctl status nginx"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=False|container=None|timeout 5 ls /": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "timeout 5 ls /"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "qnap|elevate=False|container=None|uptime": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "uptime"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=False|container=None|wc -l /etc/hosts": {
+   "accepted": [
+    {
+     "args": [
+      "sh",
+      "-c",
+      "wc -l /etc/hosts"
+     ],
+     "elevate": false,
+     "timeout": 30
+    }
+   ]
+  },
+  "qnap|elevate=True|container=None|/bin/ls": {
+   "refused": "Use the program name, not a path: /bin/ls"
+  },
+  "qnap|elevate=True|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Command must be 1-2000 characters"
+  },
+  "qnap|elevate=True|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Program not in the read-only profile: awk. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|cat .env": {
+   "refused": "Refused: argument looks like a secret location (.env); use ssh_exec with a card"
+  },
+  "qnap|elevate=True|container=None|cat /etc/shadow": {
+   "refused": "Refused: argument looks like a secret location (/etc/shadow); use ssh_exec with a card"
+  },
+  "qnap|elevate=True|container=None|cat /var/log/syslog | tail -n 50": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "At most eight pipeline stages"
+  },
+  "qnap|elevate=True|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Refused: argument looks like a secret location (~/.ssh/id_rsa); use ssh_exec with a card"
+  },
+  "qnap|elevate=True|container=None|curl https://example.org": {
+   "refused": "Program not in the read-only profile: curl. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|df -h | sort -k5": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|dmesg | tail": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|docker exec web ls": {
+   "refused": "docker exec web is not read-only"
+  },
+  "qnap|elevate=True|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Container environment is not shown here"
+  },
+  "qnap|elevate=True|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|docker inspect web": {
+   "refused": "docker inspect needs --format (full inspect shows environment secrets); or use docker_inspect"
+  },
+  "qnap|elevate=True|container=None|docker logs --tail 20 web": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|docker ps": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|docker ps -a --format '{{.Names}}'": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|docker rm web": {
+   "refused": "docker rm web is not read-only"
+  },
+  "qnap|elevate=True|container=None|docker stats": {
+   "refused": "docker stats needs --no-stream"
+  },
+  "qnap|elevate=True|container=None|docker stats --no-stream": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|du -sh /srv": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|echo $(id)": {
+   "refused": "Shell control characters are not allowed in the read-only profile: $()"
+  },
+  "qnap|elevate=True|container=None|env": {
+   "refused": "Program not in the read-only profile: env. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|find / -exec cat {} +": {
+   "refused": "find option -exec is not read-only"
+  },
+  "qnap|elevate=True|container=None|find / -name x": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|find / -name x -delete": {
+   "refused": "find option -delete is not read-only"
+  },
+  "qnap|elevate=True|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|ip route": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|journalctl --vacuum-time=1d": {
+   "refused": "journalctl option --vacuum-time=1d is not read-only"
+  },
+  "qnap|elevate=True|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|jq . /tmp/a.json": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|kill 1": {
+   "refused": "Program not in the read-only profile: kill. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|ls\nid": {
+   "refused": "One line only"
+  },
+  "qnap|elevate=True|container=None|ls 'a;b'": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|ls -la /var/log": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|ls > /tmp/x": {
+   "refused": "Shell control characters are not allowed in the read-only profile: >"
+  },
+  "qnap|elevate=True|container=None|ls `id`": {
+   "refused": "Shell control characters are not allowed in the read-only profile: `"
+  },
+  "qnap|elevate=True|container=None|ls ||| x": {
+   "refused": "Only simple pipes are allowed"
+  },
+  "qnap|elevate=True|container=None|ls; id": {
+   "refused": "Shell control characters are not allowed in the read-only profile: ;"
+  },
+  "qnap|elevate=True|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Refused: argument looks like a secret location (cert.pem); use ssh_exec with a card"
+  },
+  "qnap|elevate=True|container=None|ps aux": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|rm -rf /tmp/x": {
+   "refused": "Program not in the read-only profile: rm. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Program not in the read-only profile: sed. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|ss -tlnp": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|stat /etc/hosts": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|sudo ls": {
+   "refused": "Program not in the read-only profile: sudo. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|systemctl restart nginx": {
+   "refused": "systemctl restart is not a read-only subcommand"
+  },
+  "qnap|elevate=True|container=None|systemctl status nginx": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|tee /tmp/x": {
+   "refused": "Program not in the read-only profile: tee. Use ssh_exec (approval card) for anything else."
+  },
+  "qnap|elevate=True|container=None|timeout 5 ls /": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|timeout x ls": {
+   "refused": "timeout needs a duration then a read-only command"
+  },
+  "qnap|elevate=True|container=None|uptime": {
+   "refused": "QNAP: no sudo"
+  },
+  "qnap|elevate=True|container=None|wc -l /etc/hosts": {
+   "refused": "QNAP: no sudo"
+  },
+  "unknown-host|elevate=False|container=None|/bin/ls": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|awk '{print $1}' /etc/hosts": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|cat .env": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|cat /etc/shadow": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|cat /var/log/syslog | tail -n 50": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|cat a | b | c | d | e | f | g | h | i": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|cat ~/.ssh/id_rsa": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|curl https://example.org": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|df -h | sort -k5": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|dmesg | tail": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker exec web ls": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker inspect --format '{{.Config.Env}}' web": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker inspect --format '{{.State.Status}}' web": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker inspect web": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker logs --tail 20 web": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker ps": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker ps -a --format '{{.Names}}'": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker rm web": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker stats": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|docker stats --no-stream": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|du -sh /srv": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|echo $(id)": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|env": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|find / -exec cat {} +": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|find / -name x": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|find / -name x -delete": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|grep -i error /var/log/syslog | head -n 20": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ip route": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|journalctl --vacuum-time=1d": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|journalctl -u nginx.service --no-pager -n 20": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|jq . /tmp/a.json": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|kill 1": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls\nid": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls 'a;b'": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls -la /var/log": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls > /tmp/x": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls `id`": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls ||| x": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ls; id": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|openssl x509 -in cert.pem -noout -text": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ps aux": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|rm -rf /tmp/x": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|sed -i s/a/b/ /etc/hosts": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|sed -n 1,5p /etc/hosts": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|ss -tlnp": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|stat /etc/hosts": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|sudo ls": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|systemctl restart nginx": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|systemctl status nginx": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|tee /tmp/x": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|timeout 5 ls /": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|timeout x ls": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|uptime": {
+   "refused": "Unknown host"
+  },
+  "unknown-host|elevate=False|container=None|wc -l /etc/hosts": {
+   "refused": "Unknown host"
+  }
+ },
+ "risk_for": {
+  "{\"action\": \"app_routine\"}": "routine / additive backup or read-only check (no card)",
+  "{\"action\": \"container_remove\"}": "change / remove one stopped container (irreversible)",
+  "{\"action\": \"coolify_app_config\", \"operation\": \"configure\"}": "change / Coolify application environment",
+  "{\"action\": \"coolify_app_config\", \"operation\": \"configure_redeploy\"}": "disruptive / Coolify environment change and application redeploy",
+  "{\"action\": \"coolify_batch_update\"}": "disruptive / multiple entire Coolify stacks",
+  "{\"action\": \"coolify_provision\", \"operation\": \"apply_config\"}": "disruptive / apply saved Coolify configuration and possible public exposure",
+  "{\"action\": \"coolify_provision\", \"operation\": \"configure\"}": "change / Coolify configuration and possible public exposure",
+  "{\"action\": \"coolify_provision\", \"operation\": \"create\"}": "change / private Coolify service provisioning",
+  "{\"action\": \"coolify_update\"}": "disruptive / entire Coolify service stack",
+  "{\"action\": \"file_download\"}": "sensitive / export approved file",
+  "{\"action\": \"file_page\"}": "sensitive / temporary Tailscale transfer",
+  "{\"action\": \"file_upload\"}": "change / binary upload to approved inbox",
+  "{\"action\": \"proxmox_power\", \"operation\": \"other\"}": "high / arbitrary shell",
+  "{\"action\": \"proxmox_power\", \"operation\": \"reboot\"}": "onderbreking / Proxmox-gast",
+  "{\"action\": \"proxmox_power\", \"operation\": \"shutdown\"}": "onderbreking / Proxmox-gast",
+  "{\"action\": \"proxmox_power\", \"operation\": \"start\"}": "wijziging / Proxmox-gast starten",
+  "{\"action\": \"proxmox_power\", \"operation\": \"stop\"}": "hoog / Proxmox-gast hard stoppen",
+  "{\"action\": \"proxmox_vm_create\"}": "wijziging / nieuwe Proxmox-VM aanmaken",
+  "{\"action\": \"restart\"}": "disruptive",
+  "{\"action\": \"shell\"}": "high / arbitrary shell",
+  "{\"action\": \"start\"}": "change",
+  "{\"action\": \"stop\"}": "disruptive",
+  "{\"action\": \"test_container\"}": "routine / isolated temporary test container (no card)",
+  "{\"action\": \"unknown\"}": "high / arbitrary shell"
+ },
+ "safe_diagnostics": {
+  "df -h": [
+   "df",
+   "-h"
+  ],
+  "docker ps": [
+   "docker",
+   "ps"
+  ],
+  "docker ps -a": [
+   "docker",
+   "ps",
+   "-a"
+  ],
+  "docker system df": [
+   "docker",
+   "system",
+   "df"
+  ],
+  "docker version": [
+   "docker",
+   "version"
+  ],
+  "free -h": [
+   "free",
+   "-h"
+  ],
+  "hostname": [
+   "hostname"
+  ],
+  "id": [
+   "id"
+  ],
+  "ip -brief address": [
+   "ip",
+   "-brief",
+   "address"
+  ],
+  "lsblk": [
+   "lsblk"
+  ],
+  "nproc": [
+   "nproc"
+  ],
+  "systemctl --failed": [
+   "systemctl",
+   "--failed",
+   "--no-pager"
+  ],
+  "uname -a": [
+   "uname",
+   "-a"
+  ],
+  "uptime": [
+   "uptime"
+  ],
+  "whoami": [
+   "whoami"
+  ]
+ }
+}
