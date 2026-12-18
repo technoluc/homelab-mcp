@@ -352,15 +352,30 @@ def _endpoint(text):
     return (_norm(host), int(port)) if host and port.isdigit() else None
 
 
+MAX_SS_LINES = 512
+MAX_SESSIONS_FROM_SERVER = 4
+
+
 def connection_seen(ss_out, conn):
     """True when the guest's `ss -Htn state established` lists exactly the trusted host's session
-    (local = server end, peer = client end)."""
+    (local = server end, peer = client end). Refuses output that could only match by chance: more
+    than MAX_SS_LINES lines, or more than MAX_SESSIONS_FROM_SERVER sessions from the server's address
+    to that SSH endpoint (a guest cannot list a block of guessed client ports)."""
     client, cport, server, sport = conn
-    for line in str(ss_out).splitlines():
+    lines = str(ss_out).splitlines()
+    if len(lines) > MAX_SS_LINES:
+        return False
+    candidates, exact = 0, 0
+    for line in lines:
         f = line.split()
-        if len(f) >= 4 and _endpoint(f[2]) == (server, sport) and _endpoint(f[3]) == (client, cport):
-            return True
-    return False
+        if len(f) < 4 or _endpoint(f[2]) != (server, sport):
+            continue
+        peer = _endpoint(f[3])
+        if peer is None or peer[0] != client:
+            continue
+        candidates += 1
+        exact += peer[1] == cport
+    return exact == 1 and candidates <= MAX_SESSIONS_FROM_SERVER
 
 
 def prove_same_machine(basis, guest_read, guest_boot):

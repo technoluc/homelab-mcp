@@ -316,6 +316,22 @@ class ConcurrencyTests(Base):
         self.assertEqual([(x['state'], x['tag']) for x in ob.registered()], [('pending', 'new-tag')])
         self.assertTrue(ob._set_state('fresh-vm', 'verified', only_from='pending', tag='new-tag'))
 
+    def test_a_stale_revoke_card_never_touches_a_later_registration(self):
+        # Review M1: two revoke cards for one registration; the second runs after re-registration.
+        self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        r1, r2 = ob.prepare_revoke('fresh-vm'), ob.prepare_revoke('fresh-vm')
+        self.assertEqual(self.run_card(r1)['result']['outcome'], 'revoked')
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        new = ob.registered()
+        self.assertEqual([x['state'] for x in new], ['verified'])
+        new_line = [k for k in self.keys() if 'homelab-mcp-onboard' in k]
+        self.assertEqual(len(new_line), 1)
+        job = self.run_card(r2)
+        self.assertEqual([(x['state'], x['tag']) for x in ob.registered()], [('verified', new[0]['tag'])])
+        self.assertEqual([k for k in self.keys() if 'homelab-mcp-onboard' in k], new_line)  # never orphaned
+        self.assertIn(job['result']['outcome'], ('revoked', 'revoke_incomplete'))
+
     def test_revoke_while_guest_is_busy_keeps_the_row(self):
         self.use(self.guest())
         self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
@@ -444,6 +460,21 @@ class ExistingToolsTests(Base):
         diagnostics.validate_target('fresh-vm', 22)  # its approved address passes the existing allowlist
         with self.assertRaisesRegex(ValueError, 'Containers only'):
             readonly_exec.run('fresh-vm', 'id', container='app')
+        # Review L4 (v0.14): an expired shell card for an alias is never renewed onto a later registration.
+        card = core.prepare_shell('fresh-vm', 'echo x')
+        with core.transaction() as db:
+            db.execute('UPDATE actions SET expires=1 WHERE id=?', (card['id'],))
+        with self.assertRaisesRegex(ValueError, 'only for configured hosts'):
+            core.renew_shell(card['id'])
+        # Review L2 (v0.14): no Docker through the read-only shell either, whatever groups the guest user has.
+        with self.assertRaisesRegex(ValueError, 'no Docker'):
+            readonly_exec.run('fresh-vm', 'docker ps')
+
+    def test_address_choice_follows_the_central_diagnostic_policy(self):
+        # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.
+        with patch.dict(p.os.environ, {'DIAGNOSTIC_CIDRS': '198.51.100.0/24'}):
+            with self.assertRaises(ValueError):
+                ob._pick_address({'interfaces': [{'addresses': [{'family': 'ipv4', 'address': '192.168.40.77', 'prefix': 24}]}]})
 
     def test_only_verified_rows_while_enabled_and_configuration_wins(self):
         self.onboard()

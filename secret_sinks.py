@@ -226,7 +226,7 @@ def deliver(sink, host, name, value, expect, generation=None):
     payload = hashlib.sha256(value).hexdigest().encode() + b'\n' + bytes(value)
     argv = ['sh', '-c', WRITE_SCRIPT, 'sh', t['dir'], name, expect] + ([generation] if generation else [])
     try:
-        r = core.run(host, argv, elevate=True, timeout=30, input_data=payload)
+        r = core.run(host, argv, elevate=True, timeout=30, input_data=payload, audit_label='secret_sink_write')
     except Exception:
         return 'outcome_unknown'
     finally:

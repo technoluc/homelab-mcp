@@ -190,6 +190,13 @@ class LiveSessionProofTests(unittest.TestCase):
         v6 = ("2001:db8::10", 40000, "2001:db8::50", 22)
         self.assertTrue(g.connection_seen("0 0 [2001:db8::50]:22 [2001:db8::10]:40000\n", v6))
         self.assertFalse(g.connection_seen("garbage\n\n0 0 x y\n", conn))
+        # Review M2: a flood of guessed client ports never proves anything.
+        flood = "".join("0 0 192.0.2.50:22 192.0.2.10:%d\n" % p for p in range(50000, 50040))
+        self.assertFalse(g.connection_seen(flood, conn))
+        self.assertFalse(g.connection_seen("0 0 192.0.2.50:22 192.0.2.10:50022\n" * 2, conn))  # duplicated line
+        self.assertFalse(g.connection_seen("0 0 192.0.2.50:22 192.0.2.10:50022\n" + "x\n" * 600, conn))
+        few = "".join("0 0 192.0.2.50:22 192.0.2.10:%d\n" % p for p in (50020, 50021, 50022))
+        self.assertTrue(g.connection_seen(few, conn))  # a few parallel sessions are normal
 
     def test_host_session_parsing_and_failures(self):
         ok = {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\n"}

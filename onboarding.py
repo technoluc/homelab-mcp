@@ -160,7 +160,7 @@ def _check_alias(alias):
 
 def _pick_address(network):
     import diagnostics
-    cidrs = [ipaddress.ip_network(c) for c in diagnostics.DEFAULT_CIDRS.split(',') if c]
+    cidrs = [ipaddress.ip_network(c) for c in diagnostics.policy()[0]]  # same central policy as every probe
     found = set()
     for iface in (network or {}).get('interfaces', []):
         for a in iface.get('addresses', []):
@@ -393,6 +393,8 @@ def _set_state(alias, state, only_from=None, tag=None):
     """False when the row is gone, no longer in only_from (revoked meanwhile) or belongs to another
     registration (tag): the caller must not report success."""
     with core.transaction() as db:
+        if only_from is None and tag is not None:
+            return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=? AND tag=?', (state, alias, tag)).rowcount == 1
         if only_from is None:
             return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias)).rowcount == 1
         return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=? AND state=? AND tag=?',
@@ -493,11 +495,13 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
 def _execute_revoke(plan, result):
     t = plan['target']
     removed = 'unconfirmed'
-    row = [r for r in registered() if r['alias'] == plan['alias']]
+    # Only the registration this card was prepared for (its tag): a stale card never touches a later
+    # registration of the same alias; it can still remove its own old key line in the guest.
+    row = [r for r in registered() if r['alias'] == plan['alias'] and r['tag'] == plan['tag']]
     if row and effective_state(row[0]) == 'pending':
         return result(1, 'De onboarding van deze gast loopt nog; niets ingetrokken. Probeer het na afloop opnieuw.', 'blocked_busy')
     if row:
-        _set_state(plan['alias'], 'revoking')  # unusable from now on, whatever happens next
+        _set_state(plan['alias'], 'revoking', tag=plan['tag'])  # unusable from now on, whatever happens next
         _sync_known_hosts()
     try:
         resolved = pg._resolve(t['slot'], t['vmid'], transport='ssh')
@@ -516,9 +520,10 @@ def _execute_revoke(plan, result):
             return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; de sleutelregel is niet verwijderd. De server '
                              'gebruikt de gast niet meer (status revoking); bereid later opnieuw prepare_host_offboarding voor.', 'blocked_busy')
         removed = 'unconfirmed'
-    pg.unbind((t['slot'], t['vmid']))
+    if row:
+        pg.unbind((t['slot'], t['vmid']))
     if removed == 'removed':
-        _delete(plan['alias'])
+        _delete(plan['alias'], plan['tag'])
         _sync_known_hosts()
         return result(0, 'Toegang ingetrokken: sleutelregel verwijderd en registratie gewist.', 'revoked')
     # Never drop the record of a key that may still be installed: keep it as 'revoking' (unusable,
@@ -554,7 +559,7 @@ def check(alias):
         if moved.get('status') == 'updated':
             entry = registered(alias)
             code, out = _ssh(entry, 'hostname; uptime')
-    lines = [l[:200] for l in out.splitlines()[:2]]
+    lines = [''.join(c for c in l if c.isprintable())[:200] for l in out.splitlines()[:2]]  # untrusted: no control characters
     result = {'alias': alias, 'address': entry['address'], 'reachable': code == 0, 'exit_code': code,
               'hostname': lines[0] if lines else None, 'uptime': lines[1] if len(lines) > 1 else None, 'trust': 'host_reported_untrusted'}
     if moved is not None:

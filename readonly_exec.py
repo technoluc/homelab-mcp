@@ -197,6 +197,8 @@ def run(host, command, elevate=False, timeout=60, container=None):
             raise ValueError("docker is not available inside a container")
     if host in core.NAS_HOSTS and elevate:
         raise ValueError("QNAP: no sudo")
+    if "docker" in programs and core.onboarded_entry(host) is not None:
+        raise ValueError("Onboarded host: no Docker")
     if host in core.PVE_HOSTS:
         elevate = False  # already root
     if core.docker_needs_sudo(host) and "docker" in programs:

@@ -539,7 +539,7 @@ def execute_claimed(token,row):
     return status(token)
 
 @performance_ops.measured('ssh','run')
-def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None):
+def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None, audit_label=None):
     # Record a start before execution; an interrupted operation remains visible.
     event=secrets.token_urlsafe(18)
     actual_elevation=elevate or (args and args[0]=='docker' and docker_needs_sudo(host))
@@ -551,7 +551,16 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
         db.execute('CREATE TABLE IF NOT EXISTS audit_details (id TEXT PRIMARY KEY, command TEXT NOT NULL)')
         db.execute('INSERT INTO audit VALUES (?,?,?,?,?,?,?)',(event,int(time.time()),host,int(bool(actual_elevation)),digest,'running',None))
         live=getattr(JOB,'live_id',None)
-        db.execute('INSERT INTO audit_details VALUES (?,?)',(event,command_preview(args,linked=bool(live))))
+        if audit_label is not None and not (isinstance(audit_label,str) and re.fullmatch(r'[a-z_]{1,32}',audit_label)):
+            raise ValueError('Invalid audit label')
+        if live:
+            preview=command_preview(args,linked=True)
+        elif audit_label is not None or input_data is not None:
+            # A write outside an approved job (owner secret entry) is never recorded as a read.
+            preview=OWNER_ENTRY_PREVIEW+(': '+audit_label if audit_label else '')+']'
+        else:
+            preview=command_preview(args,linked=False)
+        db.execute('INSERT INTO audit_details VALUES (?,?)',(event,preview))
         if live:
             # Link SSH events of an approved job to its action; others are direct fixed reads.
             db.execute('CREATE TABLE IF NOT EXISTS audit_links (id TEXT PRIMARY KEY, action_id TEXT NOT NULL)')
@@ -569,6 +578,7 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
     return result
 
 AUDIT_ORIGINS=('approved_action','action','direct_read_only','legacy_unknown')
+OWNER_ENTRY_PREVIEW='[owner-authorised write outside a card'
 
 def audit_recent(limit=30, origin=None, host=None, group_reads=False):
     """Recent SSH events, newest first. group_reads merges consecutive direct
@@ -617,6 +627,8 @@ def _audit_rows(limit):
             item['origin']='approved_action' if decision=='approve' else 'action'
             item['action_id']=action_id;item['action']=kind
             if decision: item['decision']={'decision':decision,'channel':channel,'decided_at':decided_at}
+        elif isinstance(item['command'],str) and item['command'].startswith(OWNER_ENTRY_PREVIEW):
+            item['origin']='owner_entry'
         else:
             item['origin']='direct_read_only'
             if item['command']=='[custom command omitted; see approved action record]':
@@ -1368,6 +1380,9 @@ def renew_shell(token):
         row=db.execute('SELECT host,action,container,expires,state,result FROM actions WHERE id=?',(token,)).fetchone()
         if not row or row[1]!='shell': raise ValueError('Original shell review not available')
         host,kind,raw,expires,state,result=row
+        if host not in HOSTS and host not in NAS_HOSTS and host not in PVE_HOSTS:
+            # An onboarding alias may meanwhile name another registration: prepare a new card instead.
+            raise ValueError('Renewal is only for configured hosts; prepare a new shell card')
         now=int(time.time())
         db.execute('''CREATE TABLE IF NOT EXISTS shell_renewals_v1 (
             original_id TEXT PRIMARY KEY, successor_id TEXT NOT NULL UNIQUE,

@@ -44,6 +44,17 @@ class InputDataTransportTests(unittest.TestCase):
                 core._run(nas,['sh','-c','true'],input_data=b'x')
         self.assertEqual(self.seen,[])
 
+    def test_a_write_outside_a_card_is_never_audited_as_a_read(self):
+        # Review M3 (v0.14): the owner secret entry page writes through core.run outside a job.
+        core.run('node-b', ['sh', '-c', 'cat >/dev/null', 'sh'], input_data=b'DATA', audit_label='secret_sink_write')
+        core.run('node-b', ['sh', '-c', 'cat >/dev/null', 'sh'], input_data=b'DATA')
+        rows = core.audit_events(limit=5) if hasattr(core, 'audit_events') else core._audit_rows(5)
+        self.assertEqual([r['origin'] for r in rows[:2]], ['owner_entry', 'owner_entry'])
+        self.assertEqual(rows[1]['command'], '[owner-authorised write outside a card: secret_sink_write]')
+        self.assertNotIn('DATA', str(rows))
+        with self.assertRaises(ValueError):
+            core.run('node-b', ['true'], audit_label='Bad Label!')
+
     def test_audit_digest_covers_argv_only(self):
         argv=['sh','-c','true','sh','name']
         core.run('node-b',argv,input_data=b'first-secret')
