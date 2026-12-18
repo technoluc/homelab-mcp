@@ -51,6 +51,11 @@ class ReleasePlanTests(unittest.TestCase):
                 d = plan(**kw)
                 self.assertEqual((d["action"], d["reason"]), ("refuse", reason))
 
+    def test_only_the_version_bump_commit_is_released(self):
+        # A later commit on main that still carries the unreleased version is refused (review M4).
+        self.assertEqual(plan(bumped=False), {"action": "refuse", "reason": "not_the_version_bump_commit", "tag": "v0.13.2"})
+        self.assertEqual(plan(bumped=False, version="0.13.1")["action"], "skip")  # ordinary push stays a quiet skip
+
     def test_manual_tag_fallback_must_match_exactly(self):
         tags = {"v0.13.2": A, "v0.13.1": B}
         self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags=tags)["action"], "release")
@@ -175,8 +180,69 @@ class ProbeHousekeepingTests(unittest.TestCase):
         self.assertNotIn("claude/ci-probe-four", got)
         self.assertNotIn("claude/feature", got)
 
+    def test_two_probes_never_vouch_for_each_other(self):
+        # Review H1: probe A and B on the same unique commit; neither may be listed.
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-qb", "claude/ci-probe-a")
+        self.commit("work.txt", "unique\n", "unique work on probes only")
+        self.git("push", "-q", "origin", "claude/ci-probe-a")
+        self.git("push", "-q", "origin", "claude/ci-probe-a:claude/ci-probe-b")
+        self.git("fetch", "-q", "origin")
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            got = dict(sp.redundant("origin", "claude/ci-probe-"))
+        finally:
+            os.chdir(cwd)
+        self.assertNotIn("claude/ci-probe-a", got)
+        self.assertNotIn("claude/ci-probe-b", got)
+        self.assertIn("claude/ci-probe-one", got)
+
+    def test_unsafe_branch_names_are_never_listed(self):
+        for name in ("claude/ci-probe-x&state=closed", "claude/ci-probe-x#y", "claude/ci-probe- x"):
+            self.assertIsNone(sp.SAFE_BRANCH.fullmatch(name))
+
     def test_broad_prefix_refused(self):
         self.assertEqual(sp.main(["--prefix", "claude/"]), 2)
+
+
+
+class WorkflowHardeningTests(unittest.TestCase):
+    """Review C1/M1/M3/M4/L1: properties of the workflow files themselves."""
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def text(self, name):
+        return (self.ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+
+    def test_every_step_fails_on_a_failing_pipeline(self):
+        for name in ("release.yml", "housekeeping.yml"):
+            with self.subTest(name=name):
+                self.assertIn("defaults:\n  run:\n    shell: bash\n", self.text(name))  # bash -eo pipefail
+
+    def test_manifest_requires_a_passed_verification(self):
+        self.assertIn('if v.get("ok") is not True:', self.text("release.yml"))
+
+    def test_a_rerun_never_rebuilds_or_moves_an_existing_image_tag(self):
+        t = self.text("release.yml")
+        self.assertIn("if: steps.existing.outputs.digest == ''", t)
+        self.assertIn("steps.build.outputs.digest || steps.existing.outputs.digest", t)
+
+    def test_annotated_tags_are_peeled(self):
+        t = self.text("release.yml")
+        self.assertNotIn("| head -1", t)
+        self.assertEqual(t.count('git ls-remote origin "refs/tags/${TAG}^{}"'), 2)
+
+    def test_plan_is_per_commit_and_publish_is_serialised(self):
+        t = self.text("release.yml")
+        self.assertIn("group: release-plan-${{ github.event.workflow_run.head_sha || github.sha }}", t)
+        self.assertIn("group: release-publish", t)
+
+    def test_actions_are_pinned_to_commits(self):
+        import re
+        for name in ("release.yml", "housekeeping.yml"):
+            for ref in re.findall(r"uses: ([^\s]+)", self.text(name)):
+                with self.subTest(name=name, ref=ref):
+                    self.assertRegex(ref, r"@[0-9a-f]{40}$")
 
 
 if __name__ == "__main__":

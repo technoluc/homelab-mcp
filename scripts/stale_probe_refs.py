@@ -3,8 +3,8 @@
 
     stale_probe_refs.py [--remote origin] [--prefix claude/ci-probe-]
 
-A probe branch is redundant only when every commit it has beyond the other branches is
-either patch-identical to a commit on another branch (git cherry) or changes nothing but
+A probe branch is redundant only when every commit it has beyond the non-probe branches is
+either patch-identical to a commit on a non-probe branch (git cherry) or changes nothing but
 the CI push trigger line in .github/workflows/ci.yml. Anything else keeps the branch.
 Prints one "<branch> <sha>" line per deletable branch; never lists main or other prefixes.
 Works on remote-tracking refs (fetch all branches first).
@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 TRIGGER = re.compile(r"^[-+] {4}branches: \[[A-Za-z0-9_./, -]+\]$")
+SAFE_BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}\Z")
 
 
 def git(*args):
@@ -36,9 +37,10 @@ def redundant(remote, prefix):
     out = []
     for ref in refs:
         branch = ref[len(remote) + 1:]
-        if not branch.startswith(prefix) or branch in ("main", "master"):
+        if not branch.startswith(prefix) or branch in ("main", "master") or not SAFE_BRANCH.fullmatch(branch):
             continue
-        others = [r for r in refs if r != ref]
+        # Only non-probe branches count as "elsewhere": two probes must never vouch for each other.
+        others = [r for r in refs if not r[len(remote) + 1:].startswith(prefix)]
         if not others:
             continue
         unique = git("rev-list", ref, "--not", *others).split()

@@ -46,7 +46,7 @@ class ReleaseIdentityWiringTests(unittest.TestCase):
     def test_publish_is_gated_and_least_privilege(self):
         plan = self.release[self.release.index("  plan:"):self.release.index("  publish:")]
         publish = self.release[self.release.index("  publish:"):]
-        self.assertIn("environment: release", publish)
+        self.assertIn("environment:\n      name: release\n", publish)
         self.assertNotIn("write", plan)
         self.assertIn("contents: read\n", self.release[:self.release.index("jobs:")])
         # The tag is created only after verification, never moved.

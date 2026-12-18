@@ -16,11 +16,15 @@ on:
     tags: ['v*.*.*']
 permissions:
   contents: read
-concurrency:
-  group: release
-  cancel-in-progress: false
+# bash -eo pipefail for every step: a failing command in a pipeline (e.g. `| tee`) fails the step.
+defaults:
+  run:
+    shell: bash
 jobs:
   plan:
+    concurrency:
+      group: release-plan-${{ github.event.workflow_run.head_sha || github.sha }}
+      cancel-in-progress: false
     if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     permissions:
@@ -33,7 +37,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       reason: ${{ steps.plan.outputs.reason }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
@@ -71,7 +75,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.action == 'release'
     runs-on: ubuntu-24.04
-    environment: release
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    environment:
+      name: release
+      url: ${{ github.server_url }}/${{ github.repository }}/commit/${{ needs.plan.outputs.sha }}
     permissions:
       contents: write
       packages: write
@@ -80,7 +89,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
@@ -90,7 +99,8 @@ jobs:
           set -eu
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$SHA" origin/main
-          existing=$(git ls-remote origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | awk '{print $1}' | head -1)
+          existing=$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')
+          [ -n "$existing" ] || existing=$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')
           [ -z "$existing" ] || [ "$existing" = "$SHA" ] || { echo "tag $TAG exists at another commit"; exit 1; }
       - name: Privacy check
         run: python3 scripts/privacy_check.py .
@@ -103,7 +113,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Existing release image (a re-run verifies it, never rebuilds or moves the image tag)
+        id: existing
+        run: |
+          set -eu
+          if digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])'); then
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "Image $IMAGE:$TAG already exists ($digest): verifying it, no rebuild." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -116,7 +135,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/homelab-mcp:${{ needs.plan.outputs.tag }}
       - name: Verify the published image against the commit
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
         run: |
           set -eu
           docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > "$RUNNER_TEMP/index.json"
@@ -130,7 +149,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          existing=$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')
+          existing=$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')
+          [ -n "$existing" ] || existing=$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')
           if [ -z "$existing" ]; then
             gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$SHA" >/dev/null
           elif [ "$existing" != "$SHA" ]; then
@@ -138,13 +158,15 @@ jobs:
           fi
       - name: Release manifest
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -eu
           python3 - <<'EOF' > release-manifest.json
           import json, os
           v = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "verification.json")))
+          if v.get("ok") is not True:
+              raise SystemExit("verification did not pass")
           print(json.dumps({"version": os.environ["VERSION"], "tag": os.environ["TAG"], "commit": os.environ["SHA"],
                             "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
                             "platforms": v["platforms"], "verification": "passed",
@@ -154,7 +176,7 @@ jobs:
           cat release-manifest.json
           { echo '```json'; cat release-manifest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest
           path: release-manifest.json

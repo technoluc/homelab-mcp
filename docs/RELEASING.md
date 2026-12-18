@@ -27,18 +27,45 @@ boundary stays (owner reviewer on `release`, pull requests and required checks o
 `main`, administrator-only tag moves and deletions, manual deployments only in Coolify):
 
 1. Environment `release`: keep the owner as required reviewer; allow the branch `main`
-   next to the `v*` tag policy (the workflow runs from `main` after `CI`):
+   next to the `v*` tag policy (`release.yml` runs from `main` after `CI`):
    `gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch`
-2. Tags: split the `v*` ruleset in two, because a bypass actor bypasses every rule of
-   its ruleset:
-   - `release tags (immutable)`: rules `update` and `deletion`, bypass administrators only;
-   - `release tags (create)`: rule `creation`, bypass administrators and the GitHub
-     Actions integration (`{"actor_id":15368,"actor_type":"Integration","bypass_mode":"always"}`).
-   Any workflow with `contents: write` could then create a `v*` tag, but only
-   `release.yml` has that permission and only in the job behind the `release`
-   environment; no workflow can move or delete one.
-3. Private configuration repository: an Actions budget for `validate.yml`, or keep the
+2. Actions → General → Workflow permissions: "Read repository contents and packages
+   permissions" as the default (every job asks for what it needs), and "Allow GitHub
+   Actions to create and approve pull requests" off.
+3. Tags: who may create a `v*` tag. A ruleset bypass actor bypasses every rule of its
+   ruleset, so split it: `release tags (immutable)` with rules `update` and `deletion`,
+   bypass administrators only; and `release tags (create)` with rule `creation`. For the
+   creation bypass choose one:
+   - **(a) recommended:** a deploy key with write access, stored only as a secret of the
+     `release` environment, bypass `{"actor_type":"DeployKey","bypass_mode":"always"}`;
+     only the approved publish job can read it, so no other workflow can create a tag.
+     (One environment-scoped key; `release.yml` then pushes the tag with it.)
+   - **(b)** the GitHub Actions integration (`{"actor_id":15368,"actor_type":"Integration",
+     "bypass_mode":"always"}`): no key, but any workflow with `contents: write` on a
+     pushed branch (also `housekeeping.yml`) could create a `v*` tag without the
+     environment approval. A squatted tag cannot release anything (images are built only
+     behind the approval, production pins digests), but it blocks that version number.
+   - **(c)** keep tag creation administrator-only and treat the git tag as cosmetic: the
+     release manifest and digest are the release identity (needs a small plan change to
+     detect "already released" from the image tag instead of the git tag).
+4. Private configuration repository: an Actions budget for `validate.yml`, or keep the
    agent-side validation in a trusted environment (step 6) as the release evidence.
+
+**Break-glass (when the MCP server itself is down or broken after a deployment).**
+Steps 1–5 need no MCP. Deployment, verification and rollback (7a, 7b, 8) normally run
+through MCP; if it cannot be used:
+
+1. Owner, in GitHub: revert the configuration merge commit on `main` (previous digest).
+2. Owner, in Coolify: press Deploy once for the Homelab MCP application (manual
+   deployments only stays on).
+3. Check without MCP: `curl -fsS https://<public-host>/healthz` returns OK, and a
+   connected client's `auth_check` shows the previous `software_commit`.
+4. Restore the state backup only if the failed version wrote state the previous one
+   cannot read (its own owner decision).
+
+A configuration merge that is not yet deployed (7 done, 7a not possible) is reverted
+the same way, so `main` never names a digest that is not running unless a deployment
+is pending with the owner.
 
 No personal access token, no broader permission: the workflow uses `GITHUB_TOKEN` with
 `contents: write` and `packages: write` in the protected job only.

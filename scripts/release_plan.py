@@ -26,8 +26,9 @@ def parse_version(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True):
-    """Pure decision. tags: {"vX.Y.Z": commit sha}; checks: {name: [conclusions...]}.
+def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True, bumped=True):
+    """Pure decision. tags: {"vX.Y.Z": commit sha}; checks: {name: [conclusions...]};
+    bumped: this commit changed the plugin.json version against its first parent.
     Returns {"action": "release"|"skip"|"refuse", "reason": str, "tag": str}."""
     def out(action, reason):
         return {"action": action, "reason": reason, "tag": tag}
@@ -51,6 +52,10 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
             return out("skip", "already_released" if tags[tag] == sha else "no_version_bump")
         if sha != main_head:
             return out("refuse", "main_moved")
+        if not bumped:
+            # Only the reviewed version-bump commit itself is released, never a later commit
+            # that still carries the unreleased version.
+            return out("refuse", "not_the_version_bump_commit")
         newest = max((v for v in (parse_version(t[1:]) for t in tags if t.startswith("v")) if v), default=None)
         if newest is not None and parse_version(version) <= newest:
             return out("refuse", "version_not_newer")
@@ -77,6 +82,11 @@ def main(argv=None):
     ap.add_argument("--checks", required=True, help="JSON file: GitHub check-runs response for --sha")
     a = ap.parse_args(argv)
     version = json.loads(git("show", a.sha + ":plugin.json")).get("version")
+    try:
+        parent = json.loads(git("show", a.sha + "^1:plugin.json")).get("version")
+    except subprocess.CalledProcessError:
+        parent = None
+    bumped = parent != version
     tags = {}
     for line in git("for-each-ref", "--format=%(refname:short) %(*objectname) %(objectname)", "refs/tags").splitlines():
         name, *objs = line.split()
@@ -89,8 +99,11 @@ def main(argv=None):
     for run in runs:
         checks.setdefault(run.get("name"), []).append(run.get("conclusion") if run.get("status") == "completed" else "pending")
     d = decide(version=version, sha=a.sha, main_head=main_head, tags=tags, checks=checks,
-               event=a.event, tag_ref=a.tag_ref, on_main=on_main)
-    print(f"action={d['action']}\nreason={d['reason']}\ntag={d['tag']}\nversion={version}\nsha={a.sha}")
+               event=a.event, tag_ref=a.tag_ref, on_main=on_main, bumped=bumped)
+    # Only validated values reach $GITHUB_OUTPUT (no newline injection from plugin.json).
+    good = parse_version(version) is not None and SHA.fullmatch(a.sha or "")
+    print(f"action={d['action'] if good else 'refuse'}\nreason={d['reason']}\ntag={d['tag'] if good else ''}\n"
+          f"version={version if good else ''}\nsha={a.sha if good else ''}")
     return 1 if d["action"] == "refuse" else 0
 
 
