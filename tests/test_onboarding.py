@@ -1,0 +1,252 @@
+"""A3 (v0.14 candidate): one-card guest onboarding with synthetic pvesh, a real install script
+run against a temporary home, and an emulated SSH that enforces the pinned host key."""
+import base64
+import os
+import shlex
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import core
+import onboarding as ob
+import proxmox_guest as g
+import proxmox_ops as p
+from test_proxmox_guest_check import Guest, SSH_CFG
+
+VMID = 150
+
+
+def ed25519(seed):
+    blob = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + bytes([seed]) * 32
+    return 'ssh-ed25519 ' + base64.b64encode(blob).decode()
+
+
+HOST_KEY = ed25519(7)
+SERVER_KEY = ed25519(9)
+
+
+class OnboardGuest(Guest):
+    """Synthetic guest: network, host key read, and the onboarding scripts run for real."""
+
+    def __init__(self, home, bindir, addresses=('192.168.40.77',), host_key=HOST_KEY, **kw):
+        super().__init__(guest={'vmid': VMID, 'name': 'fresh-vm', **kw.pop('guest', {})}, **kw)
+        self.home, self.bindir, self.addresses, self.host_key = home, bindir, list(addresses), host_key
+        self.pending = None
+
+    def run(self, host, args, timeout=30):
+        route = args[2]
+        if route.endswith('/agent/network-get-interfaces'):
+            self.runs.append(args)
+            return self.ok({'result': [{'name': 'lo', 'ip-addresses': [{'ip-address': '127.0.0.1', 'ip-address-type': 'ipv4'}]},
+                                       {'name': 'eth0', 'ip-addresses': [{'ip-address': a, 'ip-address-type': 'ipv4', 'prefix': 24}
+                                                                         for a in self.addresses]}]})
+        if args[1] == 'create' and route.endswith('/agent/exec'):
+            self.runs.append(args)
+            data = args[-3] if args[-4] == '--input-data' else None
+            cmd = args[3:-4 if data is not None else -2][1::2]
+            if cmd == ['cat', '/etc/ssh/ssh_host_ed25519_key.pub']:
+                self.pending = (0, self.host_key + ' root@fresh-vm\n')
+            else:
+                env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}
+                r = subprocess.run(cmd, input=(data or '').encode(), capture_output=True, env=env, timeout=10)
+                self.pending = (r.returncode, r.stdout.decode())
+            return self.ok({'pid': 77})
+        if route.endswith('/agent/exec-status'):
+            self.runs.append(args)
+            code, out = self.pending
+            return self.ok({'exited': 1, 'exitcode': code, 'out-data': out})
+        return super().run(host, args, timeout)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(core, 'DATA', tmp / 'ledger'))
+        self.home = tmp / 'home'
+        self.home.mkdir()
+        self.bindir = tmp / 'bin'
+        self.bindir.mkdir()
+        # Fake getent/chown inside the synthetic guest: the user exists, ownership is a no-op.
+        (self.bindir / 'getent').write_text('#!/bin/sh\necho "$2:x:1000:1000::$FAKE_HOME:/bin/sh"\n')
+        (self.bindir / 'chown').write_text('#!/bin/sh\nexit 0\n')
+        for f in ('getent', 'chown'):
+            os.chmod(self.bindir / f, 0o755)
+        pub = tmp / 'id_ed25519.pub'
+        pub.write_text(SERVER_KEY + ' homelab-mcp\n')
+        self.enterContext(patch.object(ob, 'PUBLIC_KEY', str(pub)))
+        self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
+        g._INFLIGHT.clear()
+        self.env = {**SSH_CFG, 'HOMELAB_ONBOARDING': 'qga'}
+        self.ssh_calls = []
+        self.ssh_host_key = HOST_KEY
+        real_run = subprocess.run
+
+        def fake_ssh(argv, **kw):
+            if argv[0] != 'ssh':
+                return real_run(argv, **kw)
+            self.ssh_calls.append(argv)
+            opts = {argv[i + 1].split('=')[0]: argv[i + 1].split('=', 1)[1] for i, a in enumerate(argv) if a == '-o'}
+            self.assertEqual(opts['StrictHostKeyChecking'], 'yes')
+            alias = opts['HostKeyAlias']
+            pinned = [l.split(' ', 1)[1].strip() for l in Path(opts['UserKnownHostsFile']).read_text().splitlines()
+                      if l.split(' ', 1)[0] == alias]
+            if pinned != [self.ssh_host_key]:
+                return subprocess.CompletedProcess(argv, 255, b'', b'Host key verification failed.')
+            command = argv[-1]
+            words = shlex.split(command)
+            if words[:4] == ['grep', '-c', '-F', '--']:
+                r = real_run(['grep', '-c', '-F', '--', words[4], str(self.home / words[5])], capture_output=True)
+                return subprocess.CompletedProcess(argv, r.returncode, r.stdout, b'')
+            if command == 'hostname; uptime':
+                return subprocess.CompletedProcess(argv, 0, b'fresh-vm\n up 1 day\n', b'')
+            raise AssertionError(command)
+        self.enterContext(patch.object(ob.subprocess, 'run', side_effect=fake_ssh))
+
+    def use(self, guest, **env):
+        self.enterContext(patch.dict(p.os.environ, {**self.env, **env}, clear=True))
+        self.enterContext(patch('core.run', side_effect=guest.run))
+        return guest
+
+    def guest(self, **kw):
+        return OnboardGuest(self.home, self.bindir, **kw)
+
+    def run_card(self, action):
+        reopened = core.pending_approval(action['id'])
+        core.ui_decide(action['id'], core.issue_card(reopened), 'approve')
+        self.assertTrue(core.worker_once())
+        return core.job_status(action['id'])
+
+    def keys(self):
+        f = self.home / '.ssh' / 'authorized_keys'
+        return f.read_text().splitlines() if f.exists() else []
+
+
+class OnboardingTests(Base):
+    def test_default_off_and_no_guest_contact(self):
+        guest = self.use(self.guest(), HOMELAB_ONBOARDING='')
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            ob.prepare('1', VMID, 'fresh-vm')
+        self.assertEqual(guest.runs, [])
+
+    def test_prepare_reads_only_and_card_shows_fingerprint(self):
+        guest = self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        self.assertEqual(a['target']['address'], '192.168.40.77')
+        self.assertEqual(a['target']['fingerprint'], ob.fingerprint(HOST_KEY.split()[1]))
+        self.assertIn(a['target']['fingerprint'], a['script'])
+        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (no sudo)')
+        self.assertEqual(self.keys(), [])
+        self.assertEqual([r[3:-2][1::2] for r in guest.execs()], [['cat', '/etc/ssh/ssh_host_ed25519_key.pub']])
+        self.assertEqual(ob.registered(), [])
+
+    def test_one_card_installs_pins_proves_and_registers(self):
+        self.use(self.guest())
+        job = self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        self.assertEqual((job['state'], job['result']['outcome']), ('succeeded', 'verified'), job)
+        lines = self.keys()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith(SERVER_KEY + ' homelab-mcp-onboard:'))
+        reg = ob.listing()['hosts']
+        self.assertEqual([(h['alias'], h['address'], h['user'], h['sudo']) for h in reg], [('fresh-vm', '192.168.40.77', 'homelab-mcp', 'none')])
+        kh = ob.known_hosts()
+        self.assertEqual(oct(kh.stat().st_mode & 0o777), '0o600')
+        self.assertEqual(kh.read_text(), 'onboard-fresh-vm ' + HOST_KEY + '\n')
+        self.assertEqual(ob.check('fresh-vm')['hostname'], 'fresh-vm')
+        self.assertNotIn('fresh-vm', core.HOSTS)  # never merged into the configured set
+        argv = self.ssh_calls[-1]
+        self.assertIn('-l', argv)
+        self.assertEqual(argv[argv.index('-l') + 1], 'homelab-mcp')
+
+    def test_wrong_host_key_at_ssh_means_no_registration(self):
+        self.use(self.guest())
+        self.ssh_host_key = ed25519(3)  # the machine at that address presents another key
+        job = self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        self.assertEqual(job['result']['outcome'], 'identity_unverified')
+        self.assertEqual(ob.registered(), [])
+        self.assertEqual(ob.known_hosts().read_text(), '')
+
+    def test_changes_between_card_and_execution_block_install(self):
+        for change in ('key', 'address', 'flag'):
+            with self.subTest(change=change):
+                guest = self.use(self.guest())
+                a = ob.prepare('1', VMID, 'fresh-vm')
+                if change == 'key': guest.host_key = ed25519(5)
+                if change == 'address': guest.addresses = ['192.168.40.78']
+                if change == 'flag': os.environ['HOMELAB_ONBOARDING'] = ''
+                job = self.run_card(a)
+                self.assertIn(job['result']['outcome'], ('blocked_scope_changed', 'blocked_preflight'))
+                self.assertEqual(self.keys(), [])
+
+    def test_refusals(self):
+        self.use(self.guest())
+        for alias in ('node-a', 'qnap', 'hv-2', 'X', 'a', 'bad_alias', '-x-'):
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                ob.prepare('1', VMID, alias)
+        for kw, msg in (({'addresses': ('192.168.40.77', '192.168.40.88')}, 'exactly one'), ({'addresses': ('203.0.113.5',)}, 'exactly one'),
+                        ({'addresses': ('192.168.40.12',)}, 'exactly one'), ({'host_key': 'ssh-rsa AAAA'}, 'host key'),
+                        ({'guest': {'tags': 'mcp-qga-deny'}}, 'mcp-qga-deny')):
+            with self.subTest(kw=kw):
+                self.use(self.guest(**kw))
+                with self.assertRaisesRegex(ValueError, msg):
+                    ob.prepare('1', VMID, 'fresh-vm')
+        with patch.dict(os.environ, {'HOMELAB_ONBOARDING_USER': 'root'}), self.assertRaisesRegex(ValueError, 'never root'):
+            ob.prepare('1', VMID, 'fresh-vm')
+        self.assertEqual(self.keys(), [])
+
+    def test_configured_guest_is_refused(self):
+        guest = OnboardGuest(self.home, self.bindir)
+        guest.guest = {}  # the fixture's configured guest (vmid 118, node-c)
+        self.use(guest)
+        with self.assertRaisesRegex(ValueError, 'configured host'):
+            ob.prepare('1', 118, 'fresh-vm')
+
+    def test_duplicate_registration_refused_and_revocation_removes_access(self):
+        self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        (self.home / '.ssh' / 'authorized_keys').write_text('ssh-ed25519 OWNERKEY owner@example.test\n' + '\n'.join(self.keys()) + '\n')
+        for alias in ('fresh-vm', 'other-name'):
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, 'already registered'):
+                ob.prepare('1', VMID, alias)
+        r = ob.prepare_revoke('fresh-vm')
+        self.assertEqual(core.risk_for(r), 'security / revoke MCP SSH access to one guest')
+        job = self.run_card(r)
+        self.assertEqual(job['result']['outcome'], 'revoked', job)
+        self.assertEqual(self.keys(), ['ssh-ed25519 OWNERKEY owner@example.test'])  # other keys untouched
+        self.assertEqual(ob.registered(), [])
+        self.assertEqual(ob.known_hosts().read_text(), '')
+        with self.assertRaisesRegex(ValueError, 'Unknown onboarded host'):
+            ob.check('fresh-vm')
+
+    def test_revocation_of_vanished_guest_is_local_only(self):
+        guest = self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        r = ob.prepare_revoke('fresh-vm')
+        guest.state = 'stopped'
+        job = self.run_card(r)
+        self.assertEqual(job['result']['outcome'], 'revoked_local_only')
+        self.assertEqual(ob.registered(), [])
+
+
+class InstallScriptTests(Base):
+    def run_script(self, script, data, user='homelab-mcp'):
+        env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}
+        return subprocess.run(['sh', '-c', script, 'sh', user], input=data.encode(), capture_output=True, env=env).stdout.decode().strip()
+
+    def test_install_is_idempotent_and_refuses_bad_lines_and_symlinks(self):
+        line = SERVER_KEY + ' homelab-mcp-onboard:' + 'n' * 24 + '\n'
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'INSTALLED')
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'INSTALLED')
+        self.assertEqual(len(self.keys()), 1)
+        self.assertEqual(oct((self.home / '.ssh').stat().st_mode & 0o777), '0o700')
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, 'ssh-rsa AAAA x\n'), 'BAD_KEY')
+        f = self.home / '.ssh' / 'authorized_keys'
+        f.unlink()
+        f.symlink_to(self.home / 'elsewhere')
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'UNSAFE')
+        self.assertFalse((self.home / 'elsewhere').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

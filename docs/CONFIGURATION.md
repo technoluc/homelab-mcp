@@ -73,6 +73,15 @@ them; an unknown entry disables all). They reach the same guests as the target
 policy above, always need one approval card, never touch the guest agent's
 own unit and are never retried after a timeout.
 
+Onboarding (`prepare_host_onboarding`) registers a running QEMU guest as an
+SSH host with one approval card, without editing this file. It is off unless
+`HOMELAB_ONBOARDING=qga`. The guest must report exactly one IPv4 address inside
+`diagnostics.cidrs`, an ed25519 host key and have the central user
+`HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never root). Registered hosts
+live in the data volume with their own `known_hosts`, have no sudo, are only
+reachable through `onboarded_host_check`, and are revoked with their own card.
+Names, addresses and guests in this file always win.
+
 Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
 `HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
 template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for

@@ -35,6 +35,7 @@
 !proxmox_ops.py
 !proxmox_guest.py
 !proxmox_guest_action.py
+!onboarding.py
 !proxmox_power.py
 !action_intent.py
 !proxmox_provision.py

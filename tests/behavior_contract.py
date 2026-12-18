@@ -74,6 +74,10 @@ ADDITIONS_ALLOWED = {
     "tool:secret_sink_status": "v0.14 A4: read-only slot status, never returns the value",
     "tool:prepare_secret_delivery": "v0.14 A5: card-bound provider-to-host delivery (Cloudflare tunnel token), off without central account, token file and sink",
     "tool:prepare_guest_service_action": "v0.14 A6: card-bound systemd restart in a QEMU guest via the agent, central HOMELAB_QGA_ACTIONS default off",
+    "tool:prepare_host_onboarding": "v0.14 A3: one card onboards a guest (key via agent, pinned host key, nonce proof), HOMELAB_ONBOARDING default off, no sudo",
+    "tool:prepare_host_offboarding": "v0.14 A3: card-bound revocation of an onboarded host",
+    "tool:onboarded_hosts": "v0.14 A3: read-only registry listing",
+    "tool:onboarded_host_check": "v0.14 A3: fixed read-only identity check (hostname, uptime) with the pinned key",
 }
 
 

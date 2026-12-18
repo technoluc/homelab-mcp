@@ -102,11 +102,40 @@ QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
     r"systemctl is-active "+_UNIT,
     r"ss -Hltnu",
     r"cat /proc/loadavg /proc/meminfo",
-    r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager"))
+    r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager",
+    r"cat /etc/ssh/ssh_host_ed25519_key\.pub"))
 # Card-bound guest actions (proxmox_guest_action). Only qga_action builds these; qga_exec
 # and the read-only diagnostic profiles can never produce them.
 QGA_ACTION=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
     r"systemctl restart (?!qemu-guest-agent\.service\Z)[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.service",))
+# Onboarding (onboarding.py): fixed scripts, one validated user name, the key line or tag on stdin.
+ONBOARD_USER=r"(?!root\Z)[a-z_][a-z0-9_-]{0,31}"
+ONBOARD_INSTALL=r"""set -eu
+u=$1
+h=$(getent passwd "$u" | cut -d: -f6)
+[ -n "$h" ] && [ -d "$h" ] || { echo NO_USER; exit 3; }
+IFS= read -r line
+case $line in "ssh-ed25519 "*" homelab-mcp-onboard:"*) ;; *) echo BAD_KEY; exit 3;; esac
+d=$h/.ssh; f=$d/authorized_keys
+if [ -L "$d" ] || [ -L "$f" ]; then echo UNSAFE; exit 3; fi
+mkdir -p "$d"; chown "$u": "$d"; chmod 700 "$d"
+touch "$f"; chown "$u": "$f"; chmod 600 "$f"
+grep -qxF "$line" "$f" || printf '%s\n' "$line" >> "$f"
+echo INSTALLED"""
+ONBOARD_REVOKE=r"""set -eu
+u=$1
+h=$(getent passwd "$u" | cut -d: -f6)
+[ -n "$h" ] || { echo NO_USER; exit 3; }
+IFS= read -r tag
+case $tag in homelab-mcp-onboard:*) ;; *) echo BAD_TAG; exit 3;; esac
+f=$h/.ssh/authorized_keys
+if [ -L "$f" ] || [ ! -f "$f" ]; then echo ABSENT; exit 0; fi
+t=$(mktemp "$f.mcp.XXXXXX")
+grep -vF -- "$tag" "$f" > "$t" || true
+chown "$u": "$t"; chmod 600 "$t"; mv -f "$t" "$f"
+echo REMOVED"""
+QGA_ONBOARD=tuple(re.compile("sh\x00-c\x00"+re.escape(x)+"\x00sh\x00"+ONBOARD_USER+r"\Z") for x in (ONBOARD_INSTALL,ONBOARD_REVOKE))
+_INPUT=re.compile(r"(?:ssh-ed25519 [A-Za-z0-9+/=]{16,128} homelab-mcp-onboard:[A-Za-z0-9_-]{16,64}|homelab-mcp-onboard:[A-Za-z0-9_-]{16,64})\n\Z")
 _NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
 class _Argv(list):
@@ -120,23 +149,29 @@ def _allowed_pvesh(args):
     if args[1:2]==["create"] and args[2].endswith("/agent/exec"):
         # Re-derive the exec form from its parts so a mutated argv cannot pass.
         m=re.fullmatch(r"/nodes/([^/]+)/qemu/([0-9]{3,9})/agent/exec",args[2])
-        cmd=args[3:-2]
+        data=args[-3] if len(args)>=8 and args[-4]=="--input-data" else None
+        cmd=args[3:-4] if data is not None else args[3:-2]
         if not m or len(cmd)%2 or any(cmd[i]!="--command" for i in range(0,len(cmd),2)): return False
-        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2],action=isinstance(args,_ActionArgv))
+        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2],action=isinstance(args,_ActionArgv),input_data=data)
         except ValueError: return False
     return len(args)>=5 and args[0]=="pvesh" and args[1] in ("get","create") and args[-2:]==["--output-format","json"]
 
-def qga_exec_args(node,vmid,argv,action=False):
+def qga_exec_args(node,vmid,argv,action=False,input_data=None):
     """pvesh call that starts one allowlisted guest-agent command; anything else is refused.
-    action=True (only qga_action) allows exactly the QGA_ACTION shapes instead of the read-only ones."""
+    action=True (only qga_action) allows exactly the QGA_ACTION/QGA_ONBOARD shapes instead of the
+    read-only ones; only the onboarding scripts take input_data (a public key line or a tag)."""
     if not isinstance(node,str) or not _NODE.match(node) or type(vmid) is not int or not 100<=vmid<=999999999:
         raise ValueError("unsupported_exec_target")
-    shapes=QGA_ACTION if action is True else QGA_EXEC
-    if not isinstance(argv,list) or not argv or not all(isinstance(a,str) and a and "\x00" not in a for a in argv) \
-            or not any(r.match("\x00".join(argv)) for r in shapes):
+    if not isinstance(argv,list) or not argv or not all(isinstance(a,str) and a and "\x00" not in a for a in argv):
         raise ValueError("unsupported_exec_profile")
+    joined="\x00".join(argv)
+    if action is not True: ok=input_data is None and any(r.match(joined) for r in QGA_EXEC)
+    elif input_data is None: ok=any(r.match(joined) for r in QGA_ACTION)
+    else: ok=isinstance(input_data,str) and bool(_INPUT.fullmatch(input_data)) and any(r.match(joined) for r in QGA_ONBOARD)
+    if not ok: raise ValueError("unsupported_exec_profile")
     args=["pvesh","create","/nodes/"+node+"/qemu/"+str(vmid)+"/agent/exec"]
     for a in argv: args+=["--command",a]
+    if input_data is not None: args+=["--input-data",input_data]
     return (_ActionArgv if action is True else _Argv)(args+["--output-format","json"])
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
@@ -165,9 +200,9 @@ def qga_exec(c,node,vmid,argv):
     return _pvesh(c,qga_exec_args(node,vmid,argv),failover=False)
 
 @performance_ops.measured('api','proxmox_ssh')
-def qga_action(c,node,vmid,argv):
-    """Start one approved guest action (see QGA_ACTION). Same no-failover rule as qga_exec."""
-    return _pvesh(c,qga_exec_args(node,vmid,argv,action=True),failover=False)
+def qga_action(c,node,vmid,argv,input_data=None):
+    """Start one approved guest action (see QGA_ACTION/QGA_ONBOARD). Same no-failover rule as qga_exec."""
+    return _pvesh(c,qga_exec_args(node,vmid,argv,action=True,input_data=input_data),failover=False)
 
 # ssh messages that prove the connection was never established (nothing was started)
 _NOT_STARTED=("host key","permission denied","connection refused","no route to host","could not resolve","network is unreachable","connection timed out during banner")
