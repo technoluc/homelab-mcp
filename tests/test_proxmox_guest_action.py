@@ -9,7 +9,7 @@ import core
 import proxmox_ops as p
 import proxmox_guest as g
 import proxmox_guest_action as a
-from test_proxmox_guest_check import Guest, SSH_CFG, KEY_BLOB, bound
+from test_proxmox_guest_check import Guest, SSH_CFG, KEY_BLOB, BOOT, bound
 
 
 class ActionGuest(Guest):
@@ -53,6 +53,7 @@ class Base(unittest.TestCase):
         self.env = {**SSH_CFG, 'HOMELAB_QGA_ACTIONS': 'restart'}
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
         self.enterContext(patch.object(g, 'configured_host_keys', return_value=[KEY_BLOB]))
+        self.enterContext(patch.object(g, 'basis_boot_id', return_value=BOOT))
         bound()  # identity verified earlier; the identity tests cover verification itself
 
     def guest_env(self, guest, **env):

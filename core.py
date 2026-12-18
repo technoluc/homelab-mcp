@@ -49,9 +49,8 @@ def ssh_target(host):
         return HOSTS[host]
     if host in PVE_HOSTS:
         return PVE_HOSTS[host]
-    entry=onboarded_entry(host)
-    if entry is not None:
-        return entry['user']+'@'+entry['address']
+    # Onboarded hosts are deliberately not here: file transfers, node diagnostics and workflows that
+    # validate with ssh_target stay configuration-only. They are reachable only through known_host/run.
     raise ValueError('Unknown host')
 
 def known_host(host):

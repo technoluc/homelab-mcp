@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import core
 import proxmox_guest as g
-from test_proxmox_guest_check import Guest, KEY_BLOB, OTHER_BLOB, GENID, UUID, bound, check
+from test_proxmox_guest_check import Guest, KEY_BLOB, OTHER_BLOB, GENID, UUID, BOOT, bound, check
 
 
 class IdentityTests(unittest.TestCase):
@@ -52,9 +52,32 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(guest.key_reads, 1)
         self.assertEqual(self.stored()[0][4], GENID)
 
+    def test_a_copied_public_key_is_not_proof(self):
+        # Root in a nominated guest copied the real host's public key; it cannot answer for the real host.
+        guest = Guest()
+        r = check(guest, 'failed_units', prebind=False, host_boot='7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918')
+        self.assertEqual((r['status'], r['identity']['state']), ('target_not_authorized', 'identity_mismatch'))
+        self.assertEqual(guest.execs(), [])
+        self.assertEqual(self.stored(), [])
+        r = check(Guest(), 'failed_units', prebind=False, host_boot=None)  # trusted host unreachable: no decision
+        self.assertEqual(r['identity']['state'], 'verification_pending')
+
+    def test_binding_of_a_guest_that_no_longer_exists_is_dropped(self):
+        g.bind(('1', 205), 'configured:node-c', {'uuid': '99999999-8888-4777-8666-555555555555', 'vmgenid': None}, g._fp(KEY_BLOB))
+        r = check(Guest(), 'failed_units', prebind=False)  # VMID 205 is not in the cluster any more
+        self.assertEqual(r['identity']['state'], 'identity_verified')
+        self.assertEqual([x[1] for x in self.stored()], [118])
+
     def test_clone_with_the_same_host_key_is_a_conflict(self):
         g.bind(('1', 205), 'configured:node-c', {'uuid': '99999999-8888-4777-8666-555555555555', 'vmgenid': None}, g._fp(KEY_BLOB))
-        guest = Guest()
+        guest = Guest(guest={})
+        extra = {**__import__('test_proxmox_ops').GUEST, 'vmid': 205, 'name': 'node-c-clone'}
+        real = guest.run
+        def run(host, args, timeout=30):
+            if args[1] == 'get' and args[2] == '/cluster/resources':
+                return guest.ok([{**__import__('test_proxmox_ops').GUEST, 'status': 'running'}, extra])
+            return real(host, args, timeout)
+        guest.run = run
         r = check(guest, 'failed_units', prebind=False)
         self.assertEqual((r['status'], r['identity']['state']), ('target_not_authorized', 'identity_conflict'))
         self.assertEqual(r['identity']['conflicts_with'], ['pve:1:205'])

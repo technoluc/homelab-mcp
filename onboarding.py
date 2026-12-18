@@ -50,6 +50,7 @@ TAG_PREFIX = 'homelab-mcp-onboard:'
 PRIVATE_KEY = '/ssh/id_ed25519'
 PUBLIC_KEY = '/ssh/id_ed25519.pub'
 EXEC_DEADLINE = 20
+PENDING_GRACE = 120  # seconds a reserved row counts as an install in progress without a claim
 
 
 def enabled():
@@ -316,6 +317,12 @@ def prepare(cluster_slot, vmid, alias):
     _, target = observe(cluster_slot, vmid)
     if _conflicts(alias, target):
         raise ValueError('alias, address or guest is already registered')
+    with core.transaction() as db:
+        open_cards = db.execute("SELECT COUNT(*) FROM actions WHERE host=? AND ((state='pending' AND expires>?) OR state IN ('queued','executing'))",
+                                (alias, int(time.time()))).fetchone()[0]
+    if open_cards:
+        # A card approved for a previous registration of this alias must never reach a new guest.
+        raise ValueError('alias still has open approval cards from an earlier registration; wait until they expire')
     return _insert(KIND, target['node'], {'alias': alias, 'user': u, 'target': target})
 
 
@@ -382,10 +389,12 @@ def _prove(entry, host_key, tag):
     return code == 0 and out.strip() == '1'
 
 
-def _set_state(alias, state):
-    """False when the row is gone (revoked meanwhile): the caller must not report success."""
+def _set_state(alias, state, only_from=None):
+    """False when the row is gone or no longer in only_from (revoked meanwhile): the caller must not report success."""
     with core.transaction() as db:
-        return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias)).rowcount == 1
+        if only_from is None:
+            return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias)).rowcount == 1
+        return db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=? AND state=?', (state, alias, only_from)).rowcount == 1
 
 
 def _delete(alias):
@@ -452,7 +461,7 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                               input_data='restrict ' + key + ' ' + tag + '\n', claim=claim)
     except ValueError as e:
         outcome = {'start_uncertain': 'start_uncertain', 'timeout': 'unconfirmed'}.get(str(e), 'install_unconfirmed')
-        _set_state(plan['alias'], 'unverified')
+        _set_state(plan['alias'], 'unverified', only_from='pending')
         return result(124, 'Installatie van de sleutel niet bevestigd (' + outcome + '). Niet opnieuw geprobeerd; de registratie blijft '
                            'onbruikbaar maar intrekbaar met prepare_host_offboarding.', outcome)
     word = (out.strip().splitlines() or [''])[-1]
@@ -462,14 +471,14 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                                                                   'BAD_KEY': 'sleutel'}.get(word, 'onbekend') + ').', 'install_refused')
     core.job_update(action_id, 'verifying', details)
     if _prove(entry, t['host_key'], tag):
-        if not _set_state(plan['alias'], 'verified'):
+        if not _set_state(plan['alias'], 'verified', only_from='pending'):
             details['tag_installed'] = True
             return result(1, 'Sleutel geïnstalleerd en bewezen, maar de registratie is intussen ingetrokken. Verwijder de regel met '
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
         return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
-    _set_state(plan['alias'], 'unverified')
+    _set_state(plan['alias'], 'unverified', only_from='pending')
     details['tag_installed'] = True
     return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
                      'intrekbaar met prepare_host_offboarding; niet opnieuw geprobeerd.', 'identity_unverified')
@@ -486,7 +495,9 @@ def _execute_revoke(plan, result):
         _sync_known_hosts()
     try:
         resolved = pg._resolve(t['slot'], t['vmid'], transport='ssh')
-        if 'status' not in resolved and (resolved['base']['node'], resolved['base']['name']) == (t['node'], t['name']):
+        # Placement is not identity: a migrated guest is still the one to clean up. The tagged line is the only
+        # thing removed, so a different machine at this VMID loses nothing.
+        if 'status' not in resolved and resolved['base']['name'] == t['name']:
             with _Claim(resolved, t['vmid'], REVOKE_KIND) as claim:
                 code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_REVOKE, 'sh', plan['user']], action=True,
                                       input_data=plan['tag'] + '\n', claim=claim)
@@ -515,7 +526,9 @@ def _execute_revoke(plan, result):
 def effective_state(row):
     """A pending row only counts as an install in progress while a guest claim is open; after a restart
     or an expired claim it is an unconfirmed install: unusable and revocable."""
-    if row['state'] == 'pending' and pg._get_claim((row['slot'], row['vmid'])) is None:
+    # A fresh row is reserved before the install claims the guest: count it as in progress for a while.
+    if row['state'] == 'pending' and pg._get_claim((row['slot'], row['vmid'])) is None \
+            and row['created'] < time.time() - PENDING_GRACE:
         return 'unverified'
     return row['state']
 
@@ -523,6 +536,8 @@ def effective_state(row):
 def check(alias):
     """Fixed read-only identity check of one verified onboarded host. Never rewrites known_hosts.
     When SSH to the approved address fails, the current address is re-resolved (see refresh_address)."""
+    if not enabled():
+        raise ValueError('Onboarding is disabled; the owner enables it centrally (' + FLAG_ENV + '=qga)')
     entry = registered(alias)
     if entry['state'] != 'verified':
         raise ValueError('Onboarded host is not verified (' + entry['state'] + '); revoke it with prepare_host_offboarding')
@@ -545,10 +560,15 @@ def refresh_address(entry):
     """Follow an address change of an onboarded guest without a card and without new trust: the guest's
     instance identity must still be verified (B3), its single reported address must sit in the diagnostic
     ranges and be free, and SSH there must prove the pinned host key before the registry is updated."""
+    if not enabled():
+        return {'status': 'disabled'}
     try:
         resolved = pg._resolve(entry['slot'], entry['vmid'], transport='ssh')
         if 'status' in resolved:
             return {'status': 'unavailable', 'reason': str(resolved['status'])}
+        # The same central guest-agent policy as everything else: deny tag, none, tag:<x>.
+        if pg.DENY_TAG in resolved.get('tags', frozenset()) or not policy_allows(resolved):
+            return {'status': 'policy_refused'}
         identity = pg.verify_identity(resolved)
         if identity['state'] != 'identity_verified' or identity.get('basis') != 'onboarded:' + entry['alias']:
             return {'status': 'identity_not_verified', 'identity': identity['state']}

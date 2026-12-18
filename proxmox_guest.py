@@ -139,7 +139,7 @@ def _resolve(cluster_slot, vmid, transport=None):
 
     raw = next((r for r in listed["rows"] if isinstance(r, dict) and r.get("vmid") == vmid), {})
     return {"c": c, "base": base, "prefix": prefix, "guest": guest, "tags": _tags(raw.get("tags")),
-            "instance": instance_of(cfg.get("data"))}
+            "instance": instance_of(cfg.get("data")), "vmids": frozenset(x["vmid"] for x in projected.get("guests", []))}
 
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -260,7 +260,11 @@ def authorize(resolved):
 
 # ---- B3: instance identity bindings ----------------------------------------------------
 KNOWN_HOSTS = "/ssh/known_hosts"
-HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub"]
+# One fixed read: the public host key (a hint, root in the guest can set it) and the kernel's random
+# boot_id. The proof is the boot_id: the same value must come back over SSH from the trusted host with
+# strict host-key checking, which only the machine holding the private key can answer.
+HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub", "/proc/sys/kernel/random/boot_id"]
+BOOT_ID_ARGV = ["cat", "/proc/sys/kernel/random/boot_id"]
 
 
 def _bindings_table(db):
@@ -297,6 +301,28 @@ def configured_host_keys(host):
     except (OSError, subprocess.TimeoutExpired):
         return []
     return _ed25519_blobs(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else []
+
+
+def basis_boot_id(basis):
+    """boot_id read over SSH from the authorising host itself: strict known_hosts for a configured host,
+    the pinned registry key for an onboarded one. None when unavailable."""
+    kind, _, name = basis.partition(":")
+    try:
+        if kind == "configured":
+            r = core.run(name, BOOT_ID_ARGV, timeout=15)
+            code, out = r.get("exit_code"), r.get("output", "")
+        elif kind == "onboarded":
+            import onboarding
+            entry = onboarding.registered(name)
+            if entry["state"] != "verified":
+                return None
+            code, out = onboarding._ssh(entry, " ".join(BOOT_ID_ARGV), timeout=15)
+        else:
+            return None
+    except (ValueError, OSError):
+        return None
+    value = str(out).strip().lower()
+    return value if code == 0 and _UUID.fullmatch(value) else None
 
 
 def basis_of(resolved):
@@ -394,22 +420,41 @@ def verify_identity(resolved):
             time.sleep(POLL_SECONDS)
     finally:
         _release(key, keep)
-    seen = _ed25519_blobs(data.get("out-data") if isinstance(data.get("out-data"), str) and data.get("exitcode") == 0 else "")
-    if len(seen) != 1:
-        return {"state": "verification_pending", "basis": basis, "reason": "no readable host key"}
+    out = data.get("out-data") if isinstance(data.get("out-data"), str) and data.get("exitcode") == 0 else ""
+    seen = _ed25519_blobs(out)
+    guest_boot = [l.strip().lower() for l in out.splitlines() if _UUID.fullmatch(l.strip())]
+    if len(seen) != 1 or len(guest_boot) != 1:
+        return {"state": "verification_pending", "basis": basis, "reason": "no readable host key or boot id"}
     fp = _fp(seen[0])
     if fp not in {_fp(b) for b in trusted}:
         unbind(key)
         return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
                 "reason": "the guest's host key differs from the trusted key (another machine, reused VMID or re-installed guest)"}
+    # The public key alone proves nothing (root in the guest can copy it). Proof of possession: the trusted
+    # host, reached over SSH with strict host-key checking, reports the same random boot_id as the guest.
+    host_boot = basis_boot_id(basis)
+    if host_boot is None:
+        return {"state": "verification_pending", "basis": basis, "reason": "trusted host not reachable over SSH"}
+    if host_boot != guest_boot[0]:
+        unbind(key)
+        return {"state": "identity_mismatch", "basis": basis, "key_fingerprint": fp,
+                "reason": "the guest is not the machine that holds the trusted key (boot id differs)"}
     with core.transaction() as db:
         _bindings_table(db)
+        db.execute("BEGIN IMMEDIATE")
         other = db.execute("SELECT slot, vmid FROM guest_bindings WHERE key_fp=? AND NOT (slot=? AND vmid=?)", (fp, *key)).fetchall()
+        # A binding whose guest no longer exists in this cluster is stale (deleted, or restored elsewhere).
+        stale = [o for o in other if o[0] == key[0] and o[1] not in resolved.get("vmids", frozenset({o[1]}))]
+        for o in stale:
+            db.execute("DELETE FROM guest_bindings WHERE slot=? AND vmid=?", o)
+        other = [o for o in other if o not in stale]
+        if not other:
+            db.execute("INSERT OR REPLACE INTO guest_bindings VALUES (?,?,?,?,?,?,?)",
+                       (*key, basis, inst["uuid"], inst.get("vmgenid"), fp, int(time.time())))
     if other:
         return {"state": "identity_conflict", "basis": basis, "key_fingerprint": fp,
                 "reason": "another guest is bound to the same host key (clone); resolve on the hypervisor",
                 "conflicts_with": ["pve:" + o[0] + ":" + str(o[1]) for o in other]}
-    bind(key, basis, inst, fp)
     return {"state": "identity_verified", "basis": basis, "key_fingerprint": fp, "verified_at": int(time.time()),
             "reverified": current["state"] == "reverify_needed"}
 

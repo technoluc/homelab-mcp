@@ -13,7 +13,7 @@ import core
 import onboarding as ob
 import proxmox_guest as g
 import proxmox_ops as p
-from test_proxmox_guest_check import Guest, SSH_CFG
+from test_proxmox_guest_check import BOOT, Guest, SSH_CFG
 
 VMID = 150
 
@@ -48,6 +48,8 @@ class OnboardGuest(Guest):
             cmd = args[3:-4 if data is not None else -2][1::2]
             if cmd == ['cat', '/etc/ssh/ssh_host_ed25519_key.pub']:
                 self.pending = (0, self.host_key + ' root@fresh-vm\n')
+            elif cmd == g.HOST_KEY_ARGV:
+                self.pending = (0, self.host_key + ' root@fresh-vm\n' + self.boot + '\n')
             else:
                 env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}
                 r = subprocess.run(cmd, input=(data or '').encode(), capture_output=True, env=env, timeout=10)
@@ -102,6 +104,8 @@ class Base(unittest.TestCase):
             words = shlex.split(command)
             if command == 'true':
                 return subprocess.CompletedProcess(argv, 0, b'', b'')
+            if command == 'cat /proc/sys/kernel/random/boot_id':
+                return subprocess.CompletedProcess(argv, 0, (BOOT + '\n').encode(), b'')
             if words[:4] == ['grep', '-c', '-F', '--']:
                 r = real_run(['grep', '-c', '-F', '--', words[4], str(self.home / words[5])], capture_output=True)
                 return subprocess.CompletedProcess(argv, r.returncode, r.stdout, b'')
@@ -259,6 +263,8 @@ class OnboardingTests(Base):
         self.use(self.guest())
         self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
         ob._set_state('fresh-vm', 'pending')
+        with core.transaction() as db:
+            db.execute('UPDATE onboarded_hosts SET created=created-? WHERE alias=?', (ob.PENDING_GRACE + 1, 'fresh-vm'))
         g._put_claim(('1', VMID), 'running', boot='previous-process')
         self.assertEqual(ob.listing()['hosts'][0]['state'], 'pending')  # interrupted claim still blocks
         self.assertEqual(self.run_card(ob.prepare_revoke('fresh-vm'))['result']['outcome'], 'blocked_busy')
@@ -307,6 +313,29 @@ class ConcurrencyTests(Base):
         self.assertEqual([x['state'] for x in ob.registered()], ['revoking'])
         self.assertEqual(ob.known_hosts().read_text(), '')
         g._clear_claims()
+
+    def test_install_never_resurrects_a_row_an_approved_revoke_marked(self):
+        self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        real_prove = ob._prove
+        def revoke_meanwhile(entry, key, tag):
+            ob._set_state('fresh-vm', 'revoking')  # what an approved revoke does first
+            return real_prove(entry, key, tag)
+        with patch.object(ob, '_prove', side_effect=revoke_meanwhile):
+            job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'revoked_during_install', job)
+        self.assertEqual([r['state'] for r in ob.registered()], ['revoking'])
+        self.assertIsNone(core.onboarded_entry('fresh-vm'))
+        self.assertEqual(ob.known_hosts().read_text() if ob.known_hosts().exists() else '', '')
+
+    def test_fresh_pending_row_counts_as_install_in_progress(self):
+        self.use(self.guest())
+        self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
+        ob._set_state('fresh-vm', 'pending')
+        self.assertEqual(ob.listing()['hosts'][0]['state'], 'pending')  # reserved moments ago, no claim yet
+        with core.transaction() as db:
+            db.execute('UPDATE onboarded_hosts SET created=created-? WHERE alias=?', (ob.PENDING_GRACE + 1, 'fresh-vm'))
+        self.assertEqual(ob.listing()['hosts'][0]['state'], 'unverified')
 
     def test_revoke_of_pending_row_is_refused_and_late_verify_never_reports_success(self):
         self.use(self.guest())
@@ -429,6 +458,44 @@ class ExistingToolsTests(Base):
         r = ob.check('fresh-vm')
         self.assertEqual(r['address_refresh']['status'], 'not_proven')
         self.assertEqual(core.onboarded_entry('fresh-vm')['address'], '192.168.40.77')
+
+    def test_address_refresh_respects_switch_deny_tag_and_policy(self):
+        guest = self.onboard()
+        guest.addresses = ['192.168.40.78']
+        self.unreachable.add('192.168.40.77')
+        before = len(guest.runs)
+        guest.guest = {**guest.guest, 'tags': g.DENY_TAG}
+        self.assertEqual(ob.check('fresh-vm')['address_refresh'], {'status': 'policy_refused'})
+        guest.guest = {k: v for k, v in guest.guest.items() if k != 'tags'}
+        with patch.dict(p.os.environ, {'HOMELAB_QGA_TARGETS': 'none'}):
+            self.assertEqual(ob.check('fresh-vm')['address_refresh'], {'status': 'policy_refused'})
+        self.assertFalse([r for r in guest.runs[before:] if r[1] == 'create'])  # nothing executed in the guest
+        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDING': ''}), self.assertRaisesRegex(ValueError, 'disabled'):
+            ob.check('fresh-vm')
+
+    def test_only_intended_tools_accept_an_onboarded_alias(self):
+        import file_ops
+        import readonly_ops
+        self.onboard()
+        with self.assertRaisesRegex(ValueError, 'Unknown host'):
+            core.ssh_target('fresh-vm')  # transfers, node diagnostics and workflows validate with ssh_target
+        self.assertTrue(core.known_host('fresh-vm'))
+
+    def test_alias_with_open_cards_cannot_be_registered_again(self):
+        self.onboard()
+        card = core.prepare_shell('fresh-vm', 'id')
+        self.run_card(ob.prepare_revoke('fresh-vm'))
+        with self.assertRaisesRegex(ValueError, 'open approval cards'):
+            ob.prepare('1', VMID, 'fresh-vm')
+        with core.transaction() as db:
+            db.execute("UPDATE actions SET expires=1 WHERE id=?", (card['id'],))
+        self.assertEqual(ob.prepare('1', VMID, 'fresh-vm')['action'], ob.KIND)
+
+    def test_revoke_after_migration_still_cleans_up(self):
+        guest = self.onboard()
+        r = ob.prepare_revoke('fresh-vm')
+        guest.guest = {**guest.guest, 'node': 'hv-4'}
+        self.assertEqual(self.run_card(r)['result']['outcome'], 'revoked')
 
     def test_address_refresh_needs_the_bound_instance(self):
         guest = self.onboard()

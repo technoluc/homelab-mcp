@@ -91,7 +91,8 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(tool.annotations.readOnlyHint)
                     self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "profile", "unit", "lines"})
                     result = (await client.call_tool("proxmox_guest_check", {"cluster_slot": "1", "vmid": 118, "profile": "failed_units"})).structured_content
-                    self.assertEqual(result["status"], "policy_disabled")  # default: off, nothing sent
+                    # Default: five read-only profiles on, but no cluster is configured here: nothing sent, no card.
+                    self.assertEqual(result["status"], "not_configured")
                     self.assertNotIn("approval_url", result)
                     for bad in ({"cluster_slot": "1", "vmid": 118, "profile": "exec"},
                                 {"cluster_slot": "1", "vmid": 118, "profile": "service_status", "unit": "x;id"},

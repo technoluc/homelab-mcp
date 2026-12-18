@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (0.14 candidate)
+
+Additive tools only (see `docs/design/v0.14-autonomous-infrastructure.md`). Upgrade notes:
+
+- `proxmox_guest_check`: with `HOMELAB_QGA_PROFILES` unset, the five read-only profiles are now enabled (previously off); they run only on guests whose instance identity is verified. Set `HOMELAB_QGA_PROFILES=none` to keep them off. `journal_tail` stays off unless listed.
+- Onboarding, secret sinks, provider delivery and guest service actions stay off until enabled centrally.
+
 ## 0.13.1
 
 Reliability release. No tool, schema, annotation, visibility or approval-routing change.

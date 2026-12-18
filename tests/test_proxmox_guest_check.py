@@ -15,6 +15,7 @@ UUID = "6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7"
 GENID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 KEY_BLOB = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43  # synthetic ed25519 public key blob (68 chars)
 OTHER_BLOB = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 43
+BOOT = "1b2c3d4e-5f60-4a71-8b92-c3d4e5f60718"
 FAILED = "nginx.service loaded failed failed A high performance web server\n"
 SHOW = "ActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nNRestarts=2\n"
 SS = "tcp   LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\nudp   UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*\n"
@@ -27,10 +28,10 @@ JOURNAL = ("2026-12-17T10:00:00+0000 node-c app[1]: starting\n"
 class Guest:
     """Fake pvesh behind the existing allowlist: records argv, returns scripted exec results."""
     def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running", truncated=False,
-                 guest=None, create=None, uuid=UUID, genid=GENID, host_key=KEY_BLOB):
+                 guest=None, create=None, uuid=UUID, genid=GENID, host_key=KEY_BLOB, boot=BOOT):
         self.out, self.code, self.exited, self.polls, self.config, self.state = out, code, exited, polls, config, state
         self.truncated, self.guest, self.create = truncated, guest or {}, create
-        self.uuid, self.genid, self.host_key, self.key_read = uuid, genid, host_key, False
+        self.uuid, self.genid, self.host_key, self.key_read, self.boot = uuid, genid, host_key, False, boot
         self.runs = []
 
     def run(self, host, args, timeout=30):
@@ -52,7 +53,7 @@ class Guest:
             return self.ok({"pid": 4343})
         if route.endswith("/agent/exec-status") and self.key_read:
             self.key_read = False
-            return self.ok({"exited": 1, "exitcode": 0, "out-data": "ssh-ed25519 " + self.host_key + " root@guest\n"})
+            return self.ok({"exited": 1, "exitcode": 0, "out-data": "ssh-ed25519 " + self.host_key + " root@guest\n" + self.boot + "\n"})
         if args[1] == "create" and route.endswith("/agent/exec"):
             self.exec_hosts = getattr(self, "exec_hosts", []) + [host]
             return self.create if self.create is not None else self.ok({"pid": 4242})
@@ -78,14 +79,15 @@ def bound(uuid=UUID, genid=GENID, blob=KEY_BLOB, basis="configured:node-c"):
 
 
 def check(guest, profile, policy="failed_units,service_status,listening_ports,resources,readiness", targets=None, keep=False,
-          trusted=(KEY_BLOB,), prebind=True, **kw):
+          trusted=(KEY_BLOB,), prebind=True, host_boot=BOOT, **kw):
     env = {**SSH_CFG, "HOMELAB_QGA_PROFILES": policy, **({"HOMELAB_QGA_TARGETS": targets} if targets is not None else {})}
     if not keep:
         g._clear_claims()
     if prebind:
         bound()
     with patch.dict(p.os.environ, env, clear=True), patch("core.run", side_effect=guest.run), \
-         patch.object(g, "POLL_SECONDS", 0), patch.object(g, "configured_host_keys", return_value=list(trusted)):
+         patch.object(g, "POLL_SECONDS", 0), patch.object(g, "configured_host_keys", return_value=list(trusted)), \
+         patch.object(g, "basis_boot_id", return_value=host_boot):
         return g.guest_check("1", 118, profile, **kw)
 
 

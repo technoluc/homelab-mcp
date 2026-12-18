@@ -249,7 +249,10 @@ def tables(db):
                'generation TEXT)')
     if 'generation' not in [r[1] for r in db.execute('PRAGMA table_info(sink_slots)')]:
         db.execute('ALTER TABLE sink_slots ADD COLUMN generation TEXT')
-    # A write interrupted by a restart: the slot cannot still be writing long after it expired.
+
+
+def _recover(db):
+    """A write interrupted by a restart: a slot cannot still be writing long after it expired."""
     db.execute("UPDATE sink_slots SET state='failed', outcome='outcome_unknown', finished=? WHERE state='writing' AND expires<?",
                (int(time.time()), int(time.time()) - LEASE_SECONDS))
 
@@ -290,6 +293,7 @@ def lookup(slot_id):
         raise ValueError('Invalid sink slot')
     with core.transaction() as db:
         tables(db)
+        _recover(db)
         row = db.execute('SELECT sink,host,name,existed,expires,state,outcome,finished FROM sink_slots WHERE id=?',
                          (slot_id,)).fetchone()
     if not row:
