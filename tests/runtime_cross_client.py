@@ -90,8 +90,15 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                     tool = next(t for t in await client.list_tools() if t.name == "proxmox_guest_check")
                     self.assertTrue(tool.annotations.readOnlyHint)
                     self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "profile", "unit", "lines"})
-                    result = (await client.call_tool("proxmox_guest_check", {"cluster_slot": "1", "vmid": 118, "profile": "failed_units"})).structured_content
-                    # Default: five read-only profiles on, but no cluster is configured here: nothing sent, no card.
+                    args = {"cluster_slot": "1", "vmid": 118, "profile": "failed_units"}
+                    # Default: off (new guest-root capability). Nothing sent, no card.
+                    with patch.dict(os.environ, {"HOMELAB_QGA_PROFILES": ""}):
+                        result = (await client.call_tool("proxmox_guest_check", args)).structured_content
+                    self.assertEqual(result["status"], "policy_disabled")
+                    self.assertNotIn("approval_url", result)
+                    # Enabled centrally with one word; no cluster is configured here: still nothing sent, no card.
+                    with patch.dict(os.environ, {"HOMELAB_QGA_PROFILES": "default"}):
+                        result = (await client.call_tool("proxmox_guest_check", args)).structured_content
                     self.assertEqual(result["status"], "not_configured")
                     self.assertNotIn("approval_url", result)
                     for bad in ({"cluster_slot": "1", "vmid": 118, "profile": "exec"},
