@@ -8,10 +8,44 @@ JOB = threading.local()
 from pathlib import Path
 from contextlib import closing, contextmanager, nullcontext, ExitStack
 
+_TX = threading.local()
+_WAKE_LOCK = threading.Lock()
+_WAKE_EVENTS = {}
+
+
+def request_worker_wake():
+    """Called when a job was enqueued: wake the workers once the outermost transaction committed."""
+    _TX.wake = True
+
+
+def wake_workers():
+    with _WAKE_LOCK:
+        events = list(_WAKE_EVENTS.values())
+    for event in events:
+        event.set()
+
+
+def _worker_event(lane):
+    with _WAKE_LOCK:
+        return _WAKE_EVENTS.setdefault(lane, threading.Event())
+
+
 @contextmanager
 def transaction():
-    with closing(connect()) as db, db:
-        yield db
+    _TX.depth = getattr(_TX, 'depth', 0) + 1
+    try:
+        with closing(connect()) as db, db:
+            yield db
+    except BaseException:
+        if _TX.depth == 1:
+            _TX.wake = False  # rolled back: nothing was enqueued
+        raise
+    finally:
+        _TX.depth -= 1
+    if _TX.depth == 0 and getattr(_TX, 'wake', False):
+        # Committed: a worker can claim the job now instead of at its next poll.
+        _TX.wake = False
+        wake_workers()
 
 DATA = Path(os.getenv('DATA_DIR','/data'))
 # Owner-declared installation (homelab_config.py, schema v1). Tool arguments can
@@ -955,9 +989,13 @@ def start_worker():
             time.sleep(60)
     threading.Thread(target=maintenance,name='homelab-storage-maintenance',daemon=True).start()
     def loop(lane, lease=lock):
+        event=_worker_event(lane)
         while True:
             try:
-                if not worker_once(lane,pairs,job_pairs,capacity): time.sleep(1)
+                # Clear before looking for work, so a wake-up during worker_once is never lost;
+                # the one-second poll stays as the fallback (same as before).
+                event.clear()
+                if not worker_once(lane,pairs,job_pairs,capacity): event.wait(1)
             except Exception:
                 logging.getLogger(__name__).error('Job worker error; inspect action status')
                 time.sleep(2)

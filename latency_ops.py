@@ -84,8 +84,15 @@ def _observe(db,kind,token,attempt,operation,now,consume=True):
     _prune(db,"latency_samples_v1","id")
 
 
-@_guard
 def enqueue(db,token):
+    _enqueue_mark(db,token)
+    # Wake the job workers after the enqueue commits (no more waiting for the next one-second poll).
+    import core
+    core.request_worker_wake()
+
+
+@_guard
+def _enqueue_mark(db,token):
     _mark(db,"enqueue",token,0,time.monotonic_ns())
 
 
