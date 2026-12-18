@@ -53,6 +53,8 @@ services:
       # Comma list of failed_units,service_status,listening_ports,resources,readiness,journal_tail.
       HOMELAB_QGA_PROFILES: ${HOMELAB_QGA_PROFILES:-}
       HOMELAB_QGA_TARGETS: ${HOMELAB_QGA_TARGETS:-configured}
+      # Central owner policy for built-in secret sinks (host_credstore); empty = off.
+      HOMELAB_SECRET_SINKS: ${HOMELAB_SECRET_SINKS:-}
       HOMELAB_ROUTINE_INDEPENDENT_PAIRS: ${HOMELAB_ROUTINE_INDEPENDENT_PAIRS:-}
       HOMELAB_OUTPUT_MIN_FREE_BYTES: ${HOMELAB_OUTPUT_MIN_FREE_BYTES:-67108864}
       HOMELAB_OUTPUT_MAX_BYTES: ${HOMELAB_OUTPUT_MAX_BYTES:-0}

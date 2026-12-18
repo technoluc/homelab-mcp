@@ -67,6 +67,17 @@ anything else disables every target. The Proxmox tag `mcp-qga-deny` always
 excludes a guest. `proxmox_guest_info` needs no policy: it uses only fixed read
 endpoints of the agent.
 
+Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
+`HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
+template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for
+systemd `LoadCredential=`) on a configured managed host with configured sudo,
+never the NAS or a hypervisor. There is no per-host, per-secret or per-service
+setting. The owner types the value on the Authentik-protected web page
+(`WEB_APPROVALS_ENABLED=true`); it travels on stdin to a fixed program that
+verifies its SHA-256 on the host before an atomic rename, and is never placed in
+arguments, results, logs or the database. Failed or uncertain writes are not
+retried.
+
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
 names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,
 non-absolute or traversing paths, public diagnostic ranges and unsupported

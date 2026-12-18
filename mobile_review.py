@@ -35,7 +35,12 @@ def after_login_url(token):
         import secret_entry
     except ImportError:
         return review_url(token)
-    return secret_entry.slot_url(token) if secret_entry.is_slot(token) else review_url(token)
+    if secret_entry.is_slot(token): return secret_entry.slot_url(token)
+    try:
+        import secret_sinks
+    except ImportError:
+        return review_url(token)
+    return secret_sinks.slot_url(token) if secret_sinks.is_slot(token) else review_url(token)
 def callback_url():
     return origin()+'/approvals/callback'
 def digest(s):

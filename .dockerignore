@@ -40,6 +40,7 @@
 !proxmox_transport.py
 !container_cleanup.py
 !secret_entry.py
+!secret_sinks.py
 !arcane_ops.py
 !topology_correlation.py
 !inventory_secrets.py

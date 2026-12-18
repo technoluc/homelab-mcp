@@ -18,6 +18,7 @@ import cup_ops
 import mobile_review
 import web_upload
 import secret_entry
+import secret_sinks
 import prompts
 import file_ops
 import export_store
@@ -69,6 +70,7 @@ mcp=FastMCP('Homelab',auth=auth,version=VERSION,providers=[skill_catalog.PROVIDE
 mobile_review.register(mcp)
 web_upload.register(mcp)
 secret_entry.register(mcp)
+secret_sinks.register(mcp)
 
 @mcp.custom_route('/healthz',methods=['GET'])
 async def healthz(request):
@@ -979,6 +981,28 @@ async def coolify_app_secret_status(slot_id:str,timeout:int=0)->dict:
     while first['state'] in ('awaiting_value','writing') and _time.monotonic()<deadline:
         await anyio.sleep(min(1.0,max(0.0,deadline-_time.monotonic())))
         current=await anyio.to_thread.run_sync(secret_entry.status,slot_id)
+        if current['state']!=first['state']: break
+    return current
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':False},meta=AUTH_META)
+@performance_ops.measured('tool')
+def secret_sink_link(sink:str,host:str,name:str)->dict:
+    """Create a one-time owner link to store ONE secret in a centrally enabled built-in sink on a configured managed host (sink host_credstore: /etc/credstore/<name>, root 0600, for systemd LoadCredential) without the value passing through the model. Sink kinds are enabled only by the operator (HOMELAB_SECRET_SINKS); host must be a configured managed host with configured sudo; name is one file name. Only checks whether the entry exists now; no write. The owner opens secret_url, signs in with Authentik and types the value: that submission is the owner's approval for exactly this sink, host and name. Never ask for the value in chat. No service restart."""
+    return secret_sinks.create(sink,host,name)
+
+@mcp.tool(annotations=RO,meta=AUTH_META)
+@performance_ops.measured('tool')
+async def secret_sink_status(slot_id:str,timeout:int=0)->dict:
+    """Read a secret sink link: awaiting_value, writing, stored_verified, failed (with outcome) or expired. Optional timeout (0-50 seconds) waits for a change. Never returns the value; failed outcomes are never retried automatically."""
+    if type(timeout) is not int or not 0<=timeout<=JOB_WAIT_MAX:
+        raise ValueError('timeout must be an integer between 0 and '+str(JOB_WAIT_MAX))
+    import anyio, time as _time
+    first=await anyio.to_thread.run_sync(secret_sinks.status,slot_id)
+    deadline=_time.monotonic()+timeout
+    current=first
+    while first['state'] in ('awaiting_value','writing') and _time.monotonic()<deadline:
+        await anyio.sleep(min(1.0,max(0.0,deadline-_time.monotonic())))
+        current=await anyio.to_thread.run_sync(secret_sinks.status,slot_id)
         if current['state']!=first['state']: break
     return current
 
