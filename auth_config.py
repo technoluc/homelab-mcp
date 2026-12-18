@@ -418,7 +418,7 @@ class RegistrationRefusalLog:
             elif message.get("type") == "http.response.body" and status == 400 and error is None:
                 try:
                     error = json.loads(message.get("body", b"") or b"{}").get("error")
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, RecursionError):
                     error = "unparsed"
             await send(message)
 
@@ -426,7 +426,7 @@ class RegistrationRefusalLog:
         if status == 400:
             try:
                 uris = json.loads(b"".join(chunks) or b"{}").get("redirect_uris") if size <= 65536 else None
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, RecursionError):
                 uris = None
             classes = sorted({redirect_class(u) for u in uris[:5]}) if isinstance(uris, list) else ["unreadable"]
             _registration_log.warning("OAuth client registration refused: error=%s redirect=%s",
