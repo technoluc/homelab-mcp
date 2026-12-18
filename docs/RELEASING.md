@@ -13,22 +13,32 @@ digest or deletes a branch by hand.
 | 4 | **owner approval** | Protected `release` environment (existing reviewer rule). |
 | 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), then the tag `vX.Y.Z` (only after verification; never moved), release manifest as artifact and step summary. |
 | 6 | agent | Reads the manifest, validates the private configuration with the exact image in a trusted environment (configuration repository's own CI, or `scripts/validate.sh <image@digest>` locally), takes and verifies the state backup (`app_backup`, `app_backup_verify`), records baseline and rollback digest, opens the configuration pull request with the digest bump. |
-| 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head (the deployment follows the configuration repository). |
-| 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client) and rollback if a row fails; updates the release checkpoint. |
+| 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head. The application stays on manual deployments only, so merging changes nothing in production. |
+| 7a | agent → **owner approval card** | The agent prepares the existing card-bound redeploy of the server's own application (`coolify_app_configure`, `redeploy=true`, no environment change). The card binds application, server and configuration fingerprint; the owner approves it once through the approval link or widget (never in Coolify). The job queues the deployment (`redeploy_queued_self`: the server restarts itself). |
+| 7b | agent | Deployment verification: `coolify_list_deployments` shows a new deployment of exactly the merged configuration commit, `coolify_deployment_status` finished, container healthy (`/healthz`), and `auth_check.identity` reports `software_commit` = the release commit and `config_commit` = the merged configuration commit. |
+| 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client). On a confirmed regression: revert the configuration merge on `main` (previous digest), then the same card-bound redeploy (7a) and the same verification (7b); restore the state backup only with its own card. Updates the release checkpoint. |
 | weekly | automation | `housekeeping.yml` deletes `claude/ci-probe-*` branches only when provably redundant (`scripts/stale_probe_refs.py`); Actions runs are kept. Prefer draft pull requests over probe branches for CI. |
 
 A tag pushed by hand still works (`push: tags`) and goes through the same plan and
 verification. Tags created by `GITHUB_TOKEN` start no workflow, so there is no second run.
 
-**Settings this flow needs (owner decision, apply once).** With the settings below as
-first documented, step 4 and the tag in step 5 would be refused:
+**Settings this flow needs (owner decision, apply once).** Minimal; every existing
+boundary stays (owner reviewer on `release`, pull requests and required checks on
+`main`, administrator-only tag moves and deletions, manual deployments only in Coolify):
 
-- environment `release`: add the branch `main` to the deployment branch policy (the
-  workflow runs from `main` after `CI`); the reviewer rule stays;
-- tag ruleset `release tags`: add the GitHub Actions integration as bypass actor for
-  creation only (`{"actor_id":15368,"actor_type":"Integration","bypass_mode":"always"}`),
-  so only the release workflow and administrators create `v*` tags; update and deletion
-  stay administrator-only.
+1. Environment `release`: keep the owner as required reviewer; allow the branch `main`
+   next to the `v*` tag policy (the workflow runs from `main` after `CI`):
+   `gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch`
+2. Tags: split the `v*` ruleset in two, because a bypass actor bypasses every rule of
+   its ruleset:
+   - `release tags (immutable)`: rules `update` and `deletion`, bypass administrators only;
+   - `release tags (create)`: rule `creation`, bypass administrators and the GitHub
+     Actions integration (`{"actor_id":15368,"actor_type":"Integration","bypass_mode":"always"}`).
+   Any workflow with `contents: write` could then create a `v*` tag, but only
+   `release.yml` has that permission and only in the job behind the `release`
+   environment; no workflow can move or delete one.
+3. Private configuration repository: an Actions budget for `validate.yml`, or keep the
+   agent-side validation in a trusted environment (step 6) as the release evidence.
 
 No personal access token, no broader permission: the workflow uses `GITHUB_TOKEN` with
 `contents: write` and `packages: write` in the protected job only.
