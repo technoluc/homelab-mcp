@@ -1,29 +1,101 @@
-# Builds the release image for a version tag and publishes it to GHCR.
-# Publishing needs an approval in the protected "release" environment (required
-# reviewer: the owner) and a tag that points at a commit on main.
-# The deployment pins the resulting digest; tags are only for humans.
+# Release pipeline (E6a). A release is requested by merging a version bump (plugin.json)
+# to main; nobody pushes a tag by hand. After CI passes on main, `plan` decides with exact
+# SHA, check and tag rules (scripts/release_plan.py). `publish` waits for an approval in
+# the protected "release" environment (required reviewer: the owner), builds the image,
+# verifies the published digest against the commit, then creates the tag itself.
+# Tags pushed by GITHUB_TOKEN start no workflow, so there is no second run.
+# A manually pushed v*.*.* tag still works and goes through the same checks.
+# The deployment pins the resulting digest in the private configuration repository.
 name: release
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   push:
     tags: ['v*.*.*']
 permissions:
   contents: read
-  packages: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
-  image:
+  plan:
+    if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
-    environment: release
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      reason: ${{ steps.plan.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag is on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+          TAG_REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --force --tags origin
+          # Wait (bounded) until the required checks on this exact commit have finished.
+          for i in $(seq 1 30); do
+            gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+            open=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["check_runs"]; req=("checks","scan"); print(sum(1 for x in r if x["name"] in req and x["status"]!="completed") + sum(1 for n in req if not any(x["name"]==n for x in r)))' "$RUNNER_TEMP/checks.json")
+            [ "$open" = 0 ] && break
+            sleep 20
+          done
+          if [ "$EVENT" = push ]; then extra="--tag-ref $TAG_REF"; else extra=""; fi
+          python3 scripts/release_plan.py --sha "$SHA" --event "$EVENT" $extra --checks "$RUNNER_TEMP/checks.json" | tee -a "$GITHUB_OUTPUT"
+      - name: Summary
+        env:
+          PLAN_SHA: ${{ steps.plan.outputs.sha }}
+          PLAN_ACTION: ${{ steps.plan.outputs.action }}
+          PLAN_REASON: ${{ steps.plan.outputs.reason }}
+          PLAN_TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          echo "Release plan for $PLAN_SHA: $PLAN_ACTION ($PLAN_REASON) $PLAN_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.action == 'release'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commit is on main and the tag is free or already this commit
+        run: |
+          set -eu
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$SHA" origin/main
+          existing=$(git ls-remote origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | awk '{print $1}' | head -1)
+          [ -z "$existing" ] || [ "$existing" = "$SHA" ] || { echo "tag $TAG exists at another commit"; exit 1; }
       - name: Privacy check
         run: python3 scripts/privacy_check.py .
       - name: Version tag matches plugin.json
-        run: test "v$(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')" = "${GITHUB_REF_NAME}"
+        run: test "v$(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')" = "$TAG"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -40,7 +112,50 @@ jobs:
           push: true
           provenance: true
           build-args: |
-            HOMELAB_SOFTWARE_COMMIT=${{ github.sha }}
-          tags: ghcr.io/${{ github.repository_owner }}/homelab-mcp:${{ github.ref_name }}
-      - name: Digest
-        run: echo "ghcr.io/${{ github.repository_owner }}/homelab-mcp@${{ steps.build.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
+            HOMELAB_SOFTWARE_COMMIT=${{ needs.plan.outputs.sha }}
+          tags: ghcr.io/${{ github.repository_owner }}/homelab-mcp:${{ needs.plan.outputs.tag }}
+      - name: Verify the published image against the commit
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > "$RUNNER_TEMP/index.json"
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' > "$RUNNER_TEMP/images.json"
+          tag_digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')
+          python3 scripts/verify_release_image.py --sha "$SHA" --digest "$DIGEST" --tag-digest "$tag_digest" \
+            --index "$RUNNER_TEMP/index.json" --images "$RUNNER_TEMP/images.json" | tee "$RUNNER_TEMP/verification.json"
+      - name: Create the version tag (only after a verified publication)
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          existing=$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')
+          if [ -z "$existing" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$SHA" >/dev/null
+          elif [ "$existing" != "$SHA" ]; then
+            echo "tag $TAG appeared at another commit"; exit 1
+          fi
+      - name: Release manifest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -eu
+          python3 - <<'EOF' > release-manifest.json
+          import json, os
+          v = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "verification.json")))
+          print(json.dumps({"version": os.environ["VERSION"], "tag": os.environ["TAG"], "commit": os.environ["SHA"],
+                            "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
+                            "platforms": v["platforms"], "verification": "passed",
+                            "run": os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]},
+                           indent=2, sort_keys=True))
+          EOF
+          cat release-manifest.json
+          { echo '```json'; cat release-manifest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: release-manifest.json
+          if-no-files-found: error

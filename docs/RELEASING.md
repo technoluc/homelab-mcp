@@ -1,14 +1,37 @@
 # Releasing and repository protection
 
-## Release flow
+## Release flow (automated, E6a)
 
-1. Merge to `main` through a pull request with green `CI` and `privacy` checks.
-2. Bump `plugin.json` and `CHANGELOG.md`, then tag the commit on `main` as `vX.Y.Z`.
-3. The `release` workflow waits for approval in the protected `release` environment, checks that the tag is on `main`, runs the privacy check and publishes `ghcr.io/<owner>/homelab-mcp:vX.Y.Z` for amd64 and arm64.
-4. Deployments pin the published digest (`image: ghcr.io/<owner>/homelab-mcp@sha256:…`), never a tag.
-5. Before changing the pinned digest, validate the deployment's own configuration with the new image, without network:
-   `docker run --rm --network none --mount type=bind,source=$PWD/homelab.yaml,target=/config/homelab.yaml,readonly --entrypoint python ghcr.io/<owner>/homelab-mcp@sha256:… homelab_config.py validate /config/homelab.yaml`
-6. After the deployment, `auth_check.identity.software_commit` must equal the tagged commit and `config_commit` the deployed configuration commit; the container healthcheck reads only `/healthz`.
+The owner decides; automation does the mechanical steps. Nobody types a tag, copies a
+digest or deletes a branch by hand.
+
+| Step | Who | What happens |
+| --- | --- | --- |
+| 1 | agent | Release pull request: `plugin.json` version bump, `CHANGELOG.md`, evidence (CI, privacy gate, contracts). |
+| 2 | **owner decision** | "Release vX.Y.Z" approved; the agent merges at the exact reviewed head (`sha` guard). |
+| 3 | automation | `CI` on `main` → `release.yml` `plan`: version newer than every tag, tag free, commit equals `main`, required checks `checks` and `scan` green on that exact commit (waits up to 10 minutes for them). Anything else: skip (no version bump) or refuse (drift, red or missing check, older version). |
+| 4 | **owner approval** | Protected `release` environment (existing reviewer rule). |
+| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), then the tag `vX.Y.Z` (only after verification; never moved), release manifest as artifact and step summary. |
+| 6 | agent | Reads the manifest, validates the private configuration with the exact image in a trusted environment (configuration repository's own CI, or `scripts/validate.sh <image@digest>` locally), takes and verifies the state backup (`app_backup`, `app_backup_verify`), records baseline and rollback digest, opens the configuration pull request with the digest bump. |
+| 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head (the deployment follows the configuration repository). |
+| 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client) and rollback if a row fails; updates the release checkpoint. |
+| weekly | automation | `housekeeping.yml` deletes `claude/ci-probe-*` branches only when provably redundant (`scripts/stale_probe_refs.py`); Actions runs are kept. Prefer draft pull requests over probe branches for CI. |
+
+A tag pushed by hand still works (`push: tags`) and goes through the same plan and
+verification. Tags created by `GITHUB_TOKEN` start no workflow, so there is no second run.
+
+**Settings this flow needs (owner decision, apply once).** With the settings below as
+first documented, step 4 and the tag in step 5 would be refused:
+
+- environment `release`: add the branch `main` to the deployment branch policy (the
+  workflow runs from `main` after `CI`); the reviewer rule stays;
+- tag ruleset `release tags`: add the GitHub Actions integration as bypass actor for
+  creation only (`{"actor_id":15368,"actor_type":"Integration","bypass_mode":"always"}`),
+  so only the release workflow and administrators create `v*` tags; update and deletion
+  stay administrator-only.
+
+No personal access token, no broader permission: the workflow uses `GITHUB_TOKEN` with
+`contents: write` and `packages: write` in the protected job only.
 
 ## Repository settings (apply once, as an administrator)
 
