@@ -1,0 +1,6 @@
+#!/bin/sh
+# Local pre-push gate: git config core.hooksPath scripts/git-hooks (covers every worktree).
+# Needs the private denylist (PRIVACY_DENYLIST or the default path, outside this repository),
+# gitleaks 8.28.0 and Docker.
+# Fails closed: a missing denylist, tool or check blocks the push.
+exec python3 "$(git rev-parse --show-toplevel)/scripts/prepush_gate.py" "$(git rev-parse --show-toplevel)"

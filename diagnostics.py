@@ -554,7 +554,7 @@ def node_io_step(guest):
     except Exception:
         return None
     return {"tool":"proxmox_node_io","arguments":{"cluster_slot":slot,"node":guest["node"]},
-            "tool_note":"Added in skill 0.11.24. If your client does not list proxmox_node_io, reconnect the Homelab MCP connector (or start a new chat) to refresh its tool list."}
+            "tool_note":"If your client does not list proxmox_node_io, reconnect the Homelab MCP connector (or start a new chat) to refresh its tool list."}
 
 def system_health(host):
     checked_system_host(host)

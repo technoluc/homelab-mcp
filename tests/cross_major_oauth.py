@@ -1,4 +1,4 @@
-"""Cross-major OAuth store test. Run in separate, hash-locked v3/v4 images.
+"""Cross-release OAuth store test: seed and roll back in the previous release image, upgrade in the candidate.
 
 Only synthetic fixtures; shared temporary encrypted store; no external network.
 """
@@ -21,6 +21,26 @@ from pydantic import AnyUrl
 import auth_config
 from runtime_security import ENV
 from runtime_oauth_lifecycle import SimulatedIssuer, REDIRECT, SCOPES
+
+def upstream_client_factory(issuer):
+    """Upstream OAuth client of the FastMCP major in this image, wired to the simulated issuer
+    (no network): FastMCP 4 on httpx2, FastMCP 3 on authlib/httpx."""
+    try:
+        from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
+        import httpx2
+    except ImportError:
+        from authlib.integrations.httpx_client import AsyncOAuth2Client
+        import httpx
+        return lambda: AsyncOAuth2Client(client_id=ENV["OIDC_CLIENT_ID"], client_secret=ENV["OIDC_CLIENT_SECRET"],
+                                         transport=httpx.MockTransport(issuer.http))
+    original_http_client = httpx2.AsyncClient
+
+    def factory():
+        with patch("fastmcp.server.auth.oauth_proxy.upstream.httpx2.AsyncClient",
+                   side_effect=lambda **kw: original_http_client(transport=httpx2.MockTransport(issuer.http2), **kw)):
+            return AsyncOAuth2Client(client_id=ENV["OIDC_CLIENT_ID"], client_secret=ENV["OIDC_CLIENT_SECRET"])
+    return factory
+
 
 async def main():
     phase, directory = sys.argv[1:]
@@ -81,17 +101,9 @@ async def main():
             assert await proxy.verify_token(data["revoke_after_upgrade"]["access"]) is None
             assert await proxy.load_refresh_token(client, data["revoke_after_upgrade"]["refresh"]) is None
     if phase == "upgrade":
-        from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
-        import httpx2
         old = data["rotate"]
         issuer.refresh["upstream-rotate"] = issuer.response(refresh="upstream-rotated")
-        original_http_client = httpx2.AsyncClient
-        def factory():
-            with patch("fastmcp.server.auth.oauth_proxy.upstream.httpx2.AsyncClient",
-                       side_effect=lambda **kw: original_http_client(
-                           transport=httpx2.MockTransport(issuer.http2), **kw)):
-                return AsyncOAuth2Client(client_id=ENV["OIDC_CLIENT_ID"],
-                                         client_secret=ENV["OIDC_CLIENT_SECRET"])
+        factory = upstream_client_factory(issuer)
         refresh = await proxy.load_refresh_token(client, old["refresh"])
         assert refresh is not None
         with patch.object(proxy, "_create_upstream_oauth_client", side_effect=factory):
@@ -104,18 +116,13 @@ async def main():
         data["rotated"] = {"access": pair.access_token, "refresh": pair.refresh_token}
         state.write_text(json.dumps(data))
     elif phase == "rollback":
-        from authlib.integrations.httpx_client import AsyncOAuth2Client
-        import httpx
         old, rotated = data["rotate"], data["rotated"]
         assert await proxy.load_refresh_token(client, old["refresh"]) is None
         assert await proxy.verify_token(rotated["access"]) is not None
         refresh = await proxy.load_refresh_token(client, rotated["refresh"])
         assert refresh is not None
         issuer.refresh["upstream-rotated"] = issuer.response(refresh="upstream-rollback")
-        with patch.object(proxy, "_create_upstream_oauth_client",
-                          side_effect=lambda: AsyncOAuth2Client(
-                              client_id=ENV["OIDC_CLIENT_ID"], client_secret=ENV["OIDC_CLIENT_SECRET"],
-                              transport=httpx.MockTransport(issuer.http))):
+        with patch.object(proxy, "_create_upstream_oauth_client", side_effect=upstream_client_factory(issuer)):
             pair = await proxy.exchange_refresh_token(client, refresh, SCOPES)
         assert issuer.refresh_calls == ["upstream-rotated"]
         assert await proxy.load_refresh_token(client, rotated["refresh"]) is None
