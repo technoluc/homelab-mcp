@@ -64,6 +64,28 @@ class ProfileTests(unittest.TestCase):
         none = cc.profile(SimpleNamespace(request_context=None))
         self.assertIsNone(none["ui"])
 
+    def test_chatgpt_report_default_characterisation(self):
+        """Characterises the unchanged report default (no behaviour change). A widget client gets the
+        card-driven chat report only when it is recognised as ChatGPT by clientInfo, or by openai/*
+        request metadata when it does not announce the UI extension itself. A client that announces
+        the UI extension with an unrecognised clientInfo gets the job_wait instruction instead
+        (observed with ChatGPT on 2026-12-18: auto_report false, job_wait used, one follow-up path).
+        Fourth value: the card asks the chat to end its turn (card-driven report) instead of job_wait."""
+        def present(ctx):
+            prof = cc.profile(ctx)
+            out = cc.approval_presentation("a" * 32, prof, ui_enabled=True, web_enabled=True,
+                                           approval_url="https://mcp.example.invalid/approvals/x")
+            return prof["client"], prof["ui_basis"], out["report_default"], "END YOUR TURN" in out["approval"]
+        meta = {"openai/locale": "nl-NL"}
+        self.assertEqual(present(self.ctx(name="openai-mcp", ui=True)), ("chatgpt", "ui_extension_announced", True, True))
+        self.assertEqual(present(self.ctx(name=None, meta=meta)), ("unknown", "chatgpt_host_metadata", True, True))
+        self.assertEqual(present(self.ctx(name="openai-mcp")), ("chatgpt", "chatgpt_client", True, True))
+        # The observed case: UI extension announced, clientInfo not recognisable, openai/* metadata present.
+        self.assertEqual(present(self.ctx(name=None, ui=True, meta=meta)), ("unknown", "ui_extension_announced", False, False))
+        self.assertEqual(present(self.ctx(name="some-host", ui=True, meta=meta)), ("other", "ui_extension_announced", False, False))
+        # Text-only clients keep the link plus job_wait.
+        self.assertEqual(present(self.ctx(name="claude-code"))[2:], (False, False))
+
     def test_app_only_marker(self):
         self.assertTrue(cc.is_app_only({"ui": {"visibility": ["app"]}}))
         for meta in (None, {}, {"ui": {"visibility": ["model", "app"]}}, {"ui": {"resourceUri": "ui://x"}}, {"ui": "app"}):
