@@ -69,9 +69,10 @@ class Base(unittest.TestCase):
         self.bindir = tmp / 'bin'
         self.bindir.mkdir()
         # Fake getent/chown inside the synthetic guest: the user exists, ownership is a no-op.
-        (self.bindir / 'getent').write_text('#!/bin/sh\necho "$2:x:1000:1000::$FAKE_HOME:/bin/sh"\n')
-        (self.bindir / 'chown').write_text('#!/bin/sh\nexit 0\n')
-        for f in ('getent', 'chown'):
+        # toor is a uid-0 alias; runuser drops "-u USER --" (the synthetic guest has one user).
+        (self.bindir / 'getent').write_text('#!/bin/sh\n[ "$2" = toor ] && uid=0 || uid=1000\necho "$2:x:$uid:1000::$FAKE_HOME:/bin/sh"\n')
+        (self.bindir / 'runuser').write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$3" = -- ] || exit 99\nshift 3\nexec "$@"\n')
+        for f in ('getent', 'runuser'):
             os.chmod(self.bindir / f, 0o755)
         pub = tmp / 'id_ed25519.pub'
         pub.write_text(SERVER_KEY + ' homelab-mcp\n')
@@ -147,9 +148,10 @@ class OnboardingTests(Base):
         self.assertEqual((job['state'], job['result']['outcome']), ('succeeded', 'verified'), job)
         lines = self.keys()
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith(SERVER_KEY + ' homelab-mcp-onboard:'))
+        self.assertTrue(lines[0].startswith('restrict ' + SERVER_KEY + ' homelab-mcp-onboard:'))
         reg = ob.listing()['hosts']
-        self.assertEqual([(h['alias'], h['address'], h['user'], h['sudo']) for h in reg], [('fresh-vm', '192.168.40.77', 'homelab-mcp', 'none')])
+        self.assertEqual([(h['alias'], h['address'], h['user'], h['sudo'], h['state']) for h in reg],
+                         [('fresh-vm', '192.168.40.77', 'homelab-mcp', 'none', 'verified')])
         kh = ob.known_hosts()
         self.assertEqual(oct(kh.stat().st_mode & 0o777), '0o600')
         self.assertEqual(kh.read_text(), 'onboard-fresh-vm ' + HOST_KEY + '\n')
@@ -164,8 +166,14 @@ class OnboardingTests(Base):
         self.ssh_host_key = ed25519(3)  # the machine at that address presents another key
         job = self.run_card(ob.prepare('1', VMID, 'fresh-vm'))
         self.assertEqual(job['result']['outcome'], 'identity_unverified')
-        self.assertEqual(ob.registered(), [])
-        self.assertEqual(ob.known_hosts().read_text(), '')
+        self.assertEqual([r['state'] for r in ob.registered()], ['unverified'])  # unusable, but revocable
+        self.assertFalse(ob.known_hosts().exists() and ob.known_hosts().read_text())
+        with self.assertRaisesRegex(ValueError, 'not verified'):
+            ob.check('fresh-vm')
+        self.ssh_host_key = HOST_KEY
+        job = self.run_card(ob.prepare_revoke('fresh-vm'))
+        self.assertEqual(job['result']['outcome'], 'revoked')
+        self.assertEqual(self.keys(), [])  # the orphaned key line is gone as well
 
     def test_changes_between_card_and_execution_block_install(self):
         for change in ('key', 'address', 'flag'):
@@ -193,6 +201,11 @@ class OnboardingTests(Base):
                     ob.prepare('1', VMID, 'fresh-vm')
         with patch.dict(os.environ, {'HOMELAB_ONBOARDING_USER': 'root'}), self.assertRaisesRegex(ValueError, 'never root'):
             ob.prepare('1', VMID, 'fresh-vm')
+        self.use(self.guest())
+        for targets in ('none', 'tag:onboard-ok'):
+            with self.subTest(targets=targets), patch.dict(os.environ, {'HOMELAB_QGA_TARGETS': targets}):
+                with self.assertRaisesRegex(ValueError, 'target policy'):
+                    ob.prepare('1', VMID, 'fresh-vm')
         self.assertEqual(self.keys(), [])
 
     def test_configured_guest_is_refused(self):
@@ -229,23 +242,67 @@ class OnboardingTests(Base):
         self.assertEqual(ob.registered(), [])
 
 
+class ClaimTests(Base):
+    def test_onboarding_respects_the_per_guest_in_flight_claim(self):
+        guest = self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        g._INFLIGHT[('1', VMID)] = {'state': 'running', 'pid': None, 'until': 10 ** 12}
+        job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'blocked_preflight')  # observe is refused while busy
+        self.assertEqual(self.keys(), [])
+        self.assertEqual(ob.registered(), [])
+        with self.assertRaisesRegex(ValueError, 'busy'):
+            ob.prepare('1', VMID, 'fresh-vm')
+        g._INFLIGHT.clear()
+
+    def test_uncertain_install_keeps_a_revocable_unusable_row_and_blocks_the_guest(self):
+        guest = self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        real = guest.run
+        def uncertain(host, args, timeout=30):
+            if args[1] == 'create' and args[2].endswith('/agent/exec') and 'sh' in args[3:6]:
+                return {'exit_code': 124, 'output': 'SSH timeout'}
+            return real(host, args, timeout)
+        with patch('core.run', side_effect=uncertain):
+            job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'start_uncertain')
+        self.assertEqual([r['state'] for r in ob.registered()], ['unverified'])
+        self.assertEqual(g._INFLIGHT[('1', VMID)]['state'], 'start_uncertain')
+
+
 class InstallScriptTests(Base):
     def run_script(self, script, data, user='homelab-mcp'):
         env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}
         return subprocess.run(['sh', '-c', script, 'sh', user], input=data.encode(), capture_output=True, env=env).stdout.decode().strip()
 
     def test_install_is_idempotent_and_refuses_bad_lines_and_symlinks(self):
-        line = SERVER_KEY + ' homelab-mcp-onboard:' + 'n' * 24 + '\n'
+        line = 'restrict ' + SERVER_KEY + ' homelab-mcp-onboard:' + 'n' * 24 + '\n'
         self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'INSTALLED')
         self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'INSTALLED')
         self.assertEqual(len(self.keys()), 1)
         self.assertEqual(oct((self.home / '.ssh').stat().st_mode & 0o777), '0o700')
         self.assertEqual(self.run_script(p.ONBOARD_INSTALL, 'ssh-rsa AAAA x\n'), 'BAD_KEY')
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, SERVER_KEY + ' homelab-mcp-onboard:x\n'), 'BAD_KEY')  # restrict required
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line, user='toor'), 'NO_USER')  # uid-0 alias
         f = self.home / '.ssh' / 'authorized_keys'
         f.unlink()
         f.symlink_to(self.home / 'elsewhere')
         self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'UNSAFE')
         self.assertFalse((self.home / 'elsewhere').exists())
+        f.unlink()
+        d = self.home / '.ssh'
+        d.rename(self.home / 'real-ssh')
+        d.symlink_to(self.home / 'real-ssh')
+        self.assertEqual(self.run_script(p.ONBOARD_INSTALL, line), 'UNSAFE')
+        self.assertEqual(self.run_script(p.ONBOARD_REVOKE, 'homelab-mcp-onboard:' + 'n' * 24 + '\n'), 'ABSENT')
+
+    def test_scripts_do_file_work_only_through_runuser(self):
+        for script in (p.ONBOARD_INSTALL, p.ONBOARD_REVOKE):
+            outer, _, inner = script.partition("exec runuser -u \"$u\" -- sh -c '")
+            self.assertTrue(inner)
+            for op in ('mkdir', 'chmod', 'mktemp', 'mv ', '>>', 'chown'):
+                self.assertNotIn(op, outer)
+            self.assertNotIn('chown', inner)
 
 
 if __name__ == '__main__':

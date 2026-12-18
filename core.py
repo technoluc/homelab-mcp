@@ -143,6 +143,9 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         # Data for a fixed program on stdin only (never argv, never audited). Not for scripts or the NAS.
         if stream_script or host in NAS_HOSTS or not isinstance(input_data,(bytes,bytearray)):
             raise ValueError('Invalid input data transport')
+        if host in PASSWORD_HOSTS and (elevate or (args and args[0]=='docker' and docker_needs_sudo(host))):
+            # A wrong sudo password would make sudo read the data as further password attempts.
+            raise ValueError('Input data needs passwordless sudo on this host')
         script_input=bytes(input_data)
     password=None
     if elevate or (args and args[0]=='docker' and docker_needs_sudo(host)):

@@ -107,7 +107,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_hosts_and_names(self):
         self.assertEqual(ss.check_host('node-b'), 'node-b')
-        for host in ('qnap', 'tools-1', 'hv-1', 'node-b.example.ts.net', 'nope', None):
+        for host in ('qnap', 'tools-1', 'node-a', 'paas-1', 'hv-1', 'node-b.example.ts.net', 'nope', None):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 ss.check_host(host)
         for name in ('', '.x', 'A', 'a/b', 'a..b', 'x' * 65, '-a', 'a b', 'a\nb'):

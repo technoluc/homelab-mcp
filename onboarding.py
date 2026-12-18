@@ -30,6 +30,8 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
+import threading
 import time
 
 import core
@@ -75,14 +77,15 @@ def known_hosts():
 def tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS onboarded_hosts (alias TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, '
                'user TEXT NOT NULL, slot TEXT NOT NULL, vmid INTEGER NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, '
-               'host_key TEXT NOT NULL, tag TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(slot, vmid))')
+               'host_key TEXT NOT NULL, tag TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT \'verified\', '
+               'UNIQUE(slot, vmid))')
 
 
 def registered(alias=None):
     with core.transaction() as db:
         tables(db)
-        rows = db.execute('SELECT alias,address,user,slot,vmid,node,name,host_key,tag,created FROM onboarded_hosts ORDER BY alias').fetchall()
-    out = [dict(zip(('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'host_key', 'tag', 'created'), r)) for r in rows]
+        rows = db.execute('SELECT alias,address,user,slot,vmid,node,name,host_key,tag,created,state FROM onboarded_hosts ORDER BY alias').fetchall()
+    out = [dict(zip(('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'host_key', 'tag', 'created', 'state'), r)) for r in rows]
     if alias is None:
         return out
     match = [r for r in out if r['alias'] == alias]
@@ -160,12 +163,15 @@ def _pick_address(network):
     return found.pop()
 
 
-def _run_exec(resolved, vmid, argv, action=False, input_data=None):
-    """Start once (no failover), poll to exit. Returns guest stdout text or raises ValueError."""
+def _run_exec(resolved, vmid, argv, action=False, input_data=None, claim=None):
+    """Start once (no failover), poll to exit. Returns (exit code, stdout) or raises ValueError.
+    A timeout or uncertain start is left on the claim so the guest stays blocked for new commands."""
     start = proxmox_ops.qga_action if action else proxmox_ops.qga_exec
     kwargs = {'input_data': input_data} if input_data is not None else {}
     started = start(resolved['c'], resolved['base']['node'], vmid, argv, **kwargs)
     if started['status'] == 'unknown':
+        if claim is not None:
+            claim.keep = {'state': 'start_uncertain', 'pid': None}
         raise ValueError('start_uncertain')
     data = started.get('data') if started['status'] == 'ok' and isinstance(started.get('data'), dict) else {}
     pid = data.get('pid')
@@ -180,9 +186,42 @@ def _run_exec(resolved, vmid, argv, action=False, input_data=None):
             out = d.get('out-data') if isinstance(d.get('out-data'), str) else ''
             return (d.get('exitcode') if type(d.get('exitcode')) is int else -1), out[:8192]
         if time.monotonic() >= deadline:
+            if claim is not None:
+                claim.keep = {'state': 'timeout', 'pid': pid}
             raise ValueError('timeout')
         time.sleep(delay)
         delay = min(delay * 2, 2) if delay else 0
+
+
+def policy_allows(resolved):
+    """Central target policy for onboarding. 'configured' (the default) means the owner did not narrow
+    targets, so the onboarding switch alone decides; 'none' refuses; tag:<x> requires the tag."""
+    policy = pg.target_policy()
+    if policy == 'none':
+        return False
+    if isinstance(policy, tuple):
+        return policy[1] in resolved.get('tags', frozenset())
+    return True
+
+
+class _Claim:
+    """The per-guest in-flight claim shared with diagnostics and guest actions."""
+
+    def __init__(self, resolved, vmid):
+        self.key, self.resolved, self.keep = (resolved['base']['cluster_slot'], vmid), resolved, None
+
+    def __enter__(self):
+        prior = pg._claim(self.key)
+        if prior and prior.get('state') == 'timeout' and prior.get('pid') is not None and pg._exited(self.resolved['c'], self.resolved, prior['pid']):
+            pg._release(self.key)
+            prior = pg._claim(self.key)
+        if prior:
+            raise ValueError('busy')
+        return self
+
+    def __exit__(self, *exc):
+        pg._release(self.key, self.keep)
+        return False
 
 
 def observe(cluster_slot, vmid):
@@ -194,13 +233,16 @@ def observe(cluster_slot, vmid):
         raise ValueError('Guest not available for onboarding (' + str(resolved['status']) + ')')
     if pg.DENY_TAG in resolved.get('tags', frozenset()):
         raise ValueError('Guest carries the Proxmox tag ' + pg.DENY_TAG)
+    if not policy_allows(resolved):
+        raise ValueError('Guest is outside the central target policy (' + pg.TARGETS_ENV + ')')
     if resolved['guest'].get('host_candidate') is not None:
         raise ValueError('Guest is already a configured host; the configuration file wins')
     net = proxmox_ops._request(resolved['c'], 'GET', resolved['prefix'] + '/agent/network-get-interfaces')
     if net['status'] != 'ok':
         raise ValueError('Guest agent did not report its network')
     address = _pick_address(pg._project('network', net.get('data')))
-    code, out = _run_exec(resolved, vmid, ['cat', '/etc/ssh/ssh_host_ed25519_key.pub'])
+    with _Claim(resolved, vmid) as claim:
+        code, out = _run_exec(resolved, vmid, ['cat', '/etc/ssh/ssh_host_ed25519_key.pub'], claim=claim)
     key = parse_host_key(out) if code == 0 else None
     if key is None:
         raise ValueError('Guest has no readable ssh-ed25519 host key')
@@ -269,24 +311,29 @@ def prepare_revoke(alias):
     return _insert(REVOKE_KIND, r['node'], {'alias': alias, 'user': r['user'], 'target': target, 'tag': r['tag'], 'revoke': True})
 
 
-def _write_known_hosts(entries):
-    path = known_hosts()
-    tmp = path.with_suffix('.tmp')
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as f:
-        for alias, key in entries:
-            f.write('onboard-' + alias + ' ' + key + '\n')
-    os.replace(tmp, path)
+_KH_LOCK = threading.Lock()
 
 
 def _sync_known_hosts():
-    _write_known_hosts([(r['alias'], r['host_key']) for r in registered()])
+    """Rewrite the registry known_hosts from verified rows only (card execution paths only)."""
+    with _KH_LOCK:
+        entries = [(r['alias'], r['host_key']) for r in registered() if r['state'] == 'verified']
+        fd, tmp = tempfile.mkstemp(dir=registry_dir(), prefix='.known_hosts.')
+        try:
+            with os.fdopen(fd, 'w') as f:
+                for alias, key in entries:
+                    f.write('onboard-' + alias + ' ' + key + '\n')
+            os.replace(tmp, known_hosts())
+        except BaseException:
+            try: os.unlink(tmp)
+            except OSError: pass
+            raise
 
 
-def ssh_argv(entry, command):
+def ssh_argv(entry, command, known=None):
     """Strict host keys against the registry's own known_hosts, keyed by alias (never the config file)."""
     return ['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-            '-o', 'UserKnownHostsFile=' + str(known_hosts()), '-o', 'GlobalKnownHostsFile=/dev/null',
+            '-o', 'UserKnownHostsFile=' + str(known or known_hosts()), '-o', 'GlobalKnownHostsFile=/dev/null',
             '-o', 'HostKeyAlias=onboard-' + entry['alias'], '-o', 'IdentitiesOnly=yes', '-o', 'ConnectTimeout=8',
             '-i', PRIVATE_KEY, '-l', entry['user'], '--', entry['address'], command]
 
@@ -299,14 +346,37 @@ def _audit(alias, command, code):
                                                                 'finished' if code != 124 else 'unknown', code))
 
 
-def _ssh(entry, command, timeout=20):
+def _ssh(entry, command, timeout=20, known=None):
     try:
-        p = subprocess.run(ssh_argv(entry, command), capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        p = subprocess.run(ssh_argv(entry, command, known), capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
         code, out = p.returncode, p.stdout.decode('utf-8', 'replace')
     except subprocess.TimeoutExpired:
         code, out = 124, ''
     _audit(entry['alias'], command, code)
     return code, out
+
+
+def _prove(entry, host_key, tag):
+    """Nonce proof with a one-entry known_hosts holding only the key on the approved card."""
+    fd, path = tempfile.mkstemp(dir=registry_dir(), prefix='.proof.')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write('onboard-' + entry['alias'] + ' ' + host_key + '\n')
+        code, out = _ssh(entry, 'grep -c -F -- ' + tag + ' .ssh/authorized_keys', known=path)
+    finally:
+        os.unlink(path)
+    return code == 0 and out.strip() == '1'
+
+
+def _set_state(alias, state):
+    with core.transaction() as db:
+        db.execute('UPDATE onboarded_hosts SET state=? WHERE alias=?', (state, alias))
+
+
+def _delete(alias):
+    with core.transaction() as db:
+        tables(db)
+        db.execute('DELETE FROM onboarded_hosts WHERE alias=?', (alias,))
 
 
 def execute(action_id, plan):
@@ -335,35 +405,44 @@ def execute(action_id, plan):
     if _conflicts(plan['alias'], t):
         return result(1, 'Alias, adres of gast is inmiddels geregistreerd.', 'blocked_scope_changed')
     tag = TAG_PREFIX + secrets.token_urlsafe(18)
+    # Reserve first (pending): the UNIQUE constraints stop a concurrent second execution before any install,
+    # and a pending row keeps an uncertain install revocable.
+    import sqlite3
+    try:
+        with core.transaction() as db:
+            tables(db)
+            db.execute('INSERT INTO onboarded_hosts VALUES (?,?,?,?,?,?,?,?,?,?,?)', (plan['alias'], t['address'], plan['user'], t['slot'], t['vmid'],
+                                                                                    t['node'], t['name'], t['host_key'], tag, int(time.time()), 'pending'))
+    except sqlite3.IntegrityError:
+        return result(1, 'Alias, adres of gast is inmiddels geregistreerd.', 'blocked_scope_changed')
+    entry = {'alias': plan['alias'], 'address': t['address'], 'user': plan['user']}
     core.job_update(action_id, 'installing', details)
     try:
-        code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_INSTALL, 'sh', plan['user']], action=True,
-                              input_data=key + ' ' + tag + '\n')
+        with _Claim(resolved, t['vmid']) as claim:
+            code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_INSTALL, 'sh', plan['user']], action=True,
+                                  input_data='restrict ' + key + ' ' + tag + '\n', claim=claim)
     except ValueError as e:
-        outcome = 'start_uncertain' if str(e) == 'start_uncertain' else 'unconfirmed' if str(e) == 'timeout' else 'install_failed'
-        return result(124 if outcome != 'install_failed' else 1,
-                      'Installatie van de sleutel niet bevestigd (' + outcome + '). Niet opnieuw geprobeerd; trek zo nodig in via de Proxmox-console.', outcome)
+        if str(e) == 'busy':
+            _delete(plan['alias'])
+            return result(1, 'Er loopt nog een guest-agentopdracht voor deze gast; niets geïnstalleerd.', 'blocked_busy')
+        outcome = {'start_uncertain': 'start_uncertain', 'timeout': 'unconfirmed'}.get(str(e), 'install_unconfirmed')
+        _set_state(plan['alias'], 'unverified')
+        return result(124, 'Installatie van de sleutel niet bevestigd (' + outcome + '). Niet opnieuw geprobeerd; de registratie blijft '
+                           'onbruikbaar maar intrekbaar met prepare_host_offboarding.', outcome)
     word = (out.strip().splitlines() or [''])[-1]
     if code != 0 or word != 'INSTALLED':
-        return result(1, 'De gast weigerde de installatie (' + {'NO_USER': 'gebruiker ontbreekt', 'UNSAFE': 'onveilige .ssh',
+        _delete(plan['alias'])
+        return result(1, 'De gast weigerde de installatie (' + {'NO_USER': 'gebruiker ontbreekt of is root', 'UNSAFE': 'onveilige .ssh',
                                                                   'BAD_KEY': 'sleutel'}.get(word, 'onbekend') + ').', 'install_refused')
-    entry = {'alias': plan['alias'], 'address': t['address'], 'user': plan['user']}
-    with core.transaction() as db:
-        tables(db)
-        db.execute('INSERT INTO onboarded_hosts VALUES (?,?,?,?,?,?,?,?,?,?)', (plan['alias'], t['address'], plan['user'], t['slot'], t['vmid'],
-                                                                              t['node'], t['name'], t['host_key'], tag, int(time.time())))
-    _sync_known_hosts()
     core.job_update(action_id, 'verifying', details)
-    code, out = _ssh(entry, 'grep -c -F -- ' + tag + ' .ssh/authorized_keys')
-    if code == 0 and out.strip() == '1':
+    if _prove(entry, t['host_key'], tag):
+        _set_state(plan['alias'], 'verified')
+        _sync_known_hosts()
         return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
-    # Not proven: keep no usable registration; the installed key line stays tagged for revocation.
-    with core.transaction() as db:
-        db.execute('DELETE FROM onboarded_hosts WHERE alias=?', (plan['alias'],))
-    _sync_known_hosts()
+    _set_state(plan['alias'], 'unverified')
     details['tag_installed'] = True
-    return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. Registratie niet bewaard; verwijder de regel '
-                     'met tag ' + tag.split(':')[0] + ' handmatig of onboard opnieuw na controle.', 'identity_unverified')
+    return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
+                     'intrekbaar met prepare_host_offboarding; niet opnieuw geprobeerd.', 'identity_unverified')
 
 
 def _execute_revoke(plan, result):
@@ -372,15 +451,14 @@ def _execute_revoke(plan, result):
     try:
         resolved = pg._resolve(t['slot'], t['vmid'], transport='ssh')
         if 'status' not in resolved and (resolved['base']['node'], resolved['base']['name']) == (t['node'], t['name']):
-            code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_REVOKE, 'sh', plan['user']], action=True,
-                                  input_data=plan['tag'] + '\n')
+            with _Claim(resolved, t['vmid']) as claim:
+                code, out = _run_exec(resolved, t['vmid'], ['sh', '-c', proxmox_ops.ONBOARD_REVOKE, 'sh', plan['user']], action=True,
+                                      input_data=plan['tag'] + '\n', claim=claim)
             word = (out.strip().splitlines() or [''])[-1]
             removed = 'removed' if code == 0 and word in ('REMOVED', 'ABSENT') else 'unconfirmed'
     except ValueError:
         removed = 'unconfirmed'
-    with core.transaction() as db:
-        tables(db)
-        db.execute('DELETE FROM onboarded_hosts WHERE alias=?', (plan['alias'],))
+    _delete(plan['alias'])
     _sync_known_hosts()
     if removed == 'removed':
         return result(0, 'Toegang ingetrokken: sleutelregel verwijderd en registratie gewist.', 'revoked')
@@ -389,9 +467,10 @@ def _execute_revoke(plan, result):
 
 
 def check(alias):
-    """Fixed read-only identity check of one onboarded host."""
+    """Fixed read-only identity check of one verified onboarded host. Never rewrites known_hosts."""
     entry = registered(alias)
-    _sync_known_hosts()
+    if entry['state'] != 'verified':
+        raise ValueError('Onboarded host is not verified (' + entry['state'] + '); revoke it with prepare_host_offboarding')
     code, out = _ssh(entry, 'hostname; uptime')
     lines = [l[:200] for l in out.splitlines()[:2]]
     return {'alias': alias, 'reachable': code == 0, 'exit_code': code, 'hostname': lines[0] if lines else None,
@@ -399,5 +478,5 @@ def check(alias):
 
 
 def listing():
-    return {'enabled': enabled(), 'hosts': [{**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created')},
+    return {'enabled': enabled(), 'hosts': [{**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created', 'state')},
                                              'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none'} for r in registered()]}

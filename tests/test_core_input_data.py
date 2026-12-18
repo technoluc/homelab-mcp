@@ -27,16 +27,12 @@ class InputDataTransportTests(unittest.TestCase):
         host,argv=self.seen[0]
         self.assertNotIn('synthetic-value',' '.join(argv))
 
-    def test_password_line_precedes_data(self):
-        self.assertIn('node-a',core.PASSWORD_HOSTS)
-        sink=Path(self.enterContext(tempfile.TemporaryDirectory()))/'stdin'
-        core.ssh_command.side_effect=lambda host,args:(self.seen.append((host,list(args))),['sh','-c','cat > "$1"','sh',str(sink)])[1]
-        with patch.object(core,'sudo_secret_ok',return_value=True):
-            r=core._run('node-a',['sh','-c','true'],elevate=True,input_data=b'DATA')
-        self.assertEqual(r['exit_code'],0)
-        self.assertEqual(sink.read_bytes(),b'test-secret\nDATA')
-        self.assertNotIn('test-secret',r['output'])
-        self.assertEqual(self.seen[0][1][:5],['sudo','-k','-S','-p',''])
+    def test_password_sudo_refuses_input_data(self):
+        # A wrong sudo password would make sudo read the data as further password attempts.
+        self.assertIn('node-a', core.PASSWORD_HOSTS)
+        with patch.object(core, 'sudo_secret_ok', return_value=True), self.assertRaisesRegex(ValueError, 'passwordless'):
+            core._run('node-a', ['sh', '-c', 'true'], elevate=True, input_data=b'DATA')
+        self.assertEqual(self.seen, [])
 
     def test_refusals(self):
         for kwargs in ({'input_data':'text'},{'input_data':b'x','stream_script':True}):

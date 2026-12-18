@@ -95,7 +95,7 @@ def credentials():
 def observe_tunnel(account, token, tunnel_id):
     data = _http('/accounts/' + account + '/cfd_tunnel/' + tunnel_id, token)
     if (not isinstance(data, dict) or data.get('id') != tunnel_id or data.get('deleted_at')
-            or not isinstance(data.get('name'), str) or not 0 < len(data['name']) <= 200):
+            or not isinstance(data.get('name'), str) or not re.fullmatch(r'[\x20-\x7e]{1,100}', data['name'])):
         raise ProviderError('provider_response_invalid')
     return {'id': tunnel_id, 'name': data['name'], 'status': str(data.get('status', 'unknown'))[:40]}
 

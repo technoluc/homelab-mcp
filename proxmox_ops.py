@@ -107,35 +107,41 @@ QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
 # Card-bound guest actions (proxmox_guest_action). Only qga_action builds these; qga_exec
 # and the read-only diagnostic profiles can never produce them.
 QGA_ACTION=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
-    r"systemctl restart (?!qemu-guest-agent\.service\Z)[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.service",))
+    r"systemctl restart (?!qemu-g)[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.service",))
 # Onboarding (onboarding.py): fixed scripts, one validated user name, the key line or tag on stdin.
 ONBOARD_USER=r"(?!root\Z)[a-z_][a-z0-9_-]{0,31}"
+# Root only resolves the user and refuses uid 0; every file operation runs as that user
+# (runuser), so a symlinked or swapped ~/.ssh can only ever touch the user's own files.
 ONBOARD_INSTALL=r"""set -eu
 u=$1
-h=$(getent passwd "$u" | cut -d: -f6)
-[ -n "$h" ] && [ -d "$h" ] || { echo NO_USER; exit 3; }
+e=$(getent passwd "$u") || { echo NO_USER; exit 3; }
+uid=$(printf %s "$e" | cut -d: -f3); h=$(printf %s "$e" | cut -d: -f6)
+if [ -z "$uid" ] || [ "$uid" = 0 ] || [ -z "$h" ] || [ ! -d "$h" ]; then echo NO_USER; exit 3; fi
 IFS= read -r line
-case $line in "ssh-ed25519 "*" homelab-mcp-onboard:"*) ;; *) echo BAD_KEY; exit 3;; esac
-d=$h/.ssh; f=$d/authorized_keys
+case $line in "restrict ssh-ed25519 "*" homelab-mcp-onboard:"*) ;; *) echo BAD_KEY; exit 3;; esac
+exec runuser -u "$u" -- sh -c 'set -eu; umask 077; d=$1/.ssh; f=$d/authorized_keys
 if [ -L "$d" ] || [ -L "$f" ]; then echo UNSAFE; exit 3; fi
-mkdir -p "$d"; chown "$u": "$d"; chmod 700 "$d"
-touch "$f"; chown "$u": "$f"; chmod 600 "$f"
-grep -qxF "$line" "$f" || printf '%s\n' "$line" >> "$f"
-echo INSTALLED"""
+[ -d "$d" ] || mkdir "$d"; chmod 700 "$d"
+[ -e "$f" ] || : > "$f"; chmod 600 "$f"
+grep -qxF -- "$2" "$f" || printf "%s\n" "$2" >> "$f"
+echo INSTALLED' sh "$h" "$line"
+"""
 ONBOARD_REVOKE=r"""set -eu
 u=$1
-h=$(getent passwd "$u" | cut -d: -f6)
-[ -n "$h" ] || { echo NO_USER; exit 3; }
+e=$(getent passwd "$u") || { echo NO_USER; exit 3; }
+uid=$(printf %s "$e" | cut -d: -f3); h=$(printf %s "$e" | cut -d: -f6)
+if [ -z "$uid" ] || [ "$uid" = 0 ] || [ -z "$h" ]; then echo NO_USER; exit 3; fi
 IFS= read -r tag
 case $tag in homelab-mcp-onboard:*) ;; *) echo BAD_TAG; exit 3;; esac
-f=$h/.ssh/authorized_keys
-if [ -L "$f" ] || [ ! -f "$f" ]; then echo ABSENT; exit 0; fi
+exec runuser -u "$u" -- sh -c 'set -eu; umask 077; f=$1/.ssh/authorized_keys
+if [ -L "$1/.ssh" ] || [ -L "$f" ] || [ ! -f "$f" ]; then echo ABSENT; exit 0; fi
 t=$(mktemp "$f.mcp.XXXXXX")
-grep -vF -- "$tag" "$f" > "$t" || true
-chown "$u": "$t"; chmod 600 "$t"; mv -f "$t" "$f"
-echo REMOVED"""
+grep -vF -- "$2" "$f" > "$t" || true
+chmod 600 "$t"; mv -f "$t" "$f"
+echo REMOVED' sh "$h" "$tag"
+"""
 QGA_ONBOARD=tuple(re.compile("sh\x00-c\x00"+re.escape(x)+"\x00sh\x00"+ONBOARD_USER+r"\Z") for x in (ONBOARD_INSTALL,ONBOARD_REVOKE))
-_INPUT=re.compile(r"(?:ssh-ed25519 [A-Za-z0-9+/=]{16,128} homelab-mcp-onboard:[A-Za-z0-9_-]{16,64}|homelab-mcp-onboard:[A-Za-z0-9_-]{16,64})\n\Z")
+_INPUT=re.compile(r"(?:restrict ssh-ed25519 [A-Za-z0-9+/=]{16,128} homelab-mcp-onboard:[A-Za-z0-9_-]{16,64}|homelab-mcp-onboard:[A-Za-z0-9_-]{16,64})\n\Z")
 _NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
 class _Argv(list):

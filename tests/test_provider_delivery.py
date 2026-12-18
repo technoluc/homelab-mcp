@@ -141,6 +141,14 @@ class DeliveryLedgerTests(unittest.TestCase):
                 self.assertEqual(self.provider.paths[before:].count(token_path), 1)
         self.assertFalse(self.d.exists() and any(self.d.iterdir()))
 
+    def test_tunnel_name_cannot_spoof_card_lines(self):
+        for name in ('ok\nHost node-a', 'x' * 101, '', 'tab\there'):
+            with self.subTest(name=name[:12]):
+                self.provider.name = name
+                with self.assertRaisesRegex(ValueError, 'provider_response_invalid'):
+                    pd.prepare('cloudflare_tunnel', TUNNEL, 'node-b')
+        self.assertEqual(self.calls, [])
+
     def test_disabled_and_invalid_arguments(self):
         with patch.dict(os.environ, {'CLOUDFLARE_ACCOUNT_ID': ''}):
             with self.assertRaisesRegex(ValueError, 'uitgeschakeld'):

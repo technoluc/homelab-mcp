@@ -83,7 +83,7 @@ class PolicyAndArgvTests(Base):
     def test_units_refused(self):
         guest = ActionGuest()
         self.guest_env(guest)
-        for unit in ('qemu-guest-agent.service', 'app.timer', 'app.socket', '-x.service', 'a b.service', '../x.service', 'x'):
+        for unit in ('qemu-guest-agent.service', 'qemu-ga.service', 'qemu-guest-agent-x.service', 'app.timer', 'app.socket', '-x.service', 'a b.service', '../x.service', 'x'):
             with self.subTest(unit=unit), self.assertRaises(ValueError):
                 a.prepare('1', 118, unit)
         self.assertEqual(guest.runs, [])
@@ -95,7 +95,7 @@ class PolicyAndArgvTests(Base):
         built = p.qga_exec_args('hv-2', 118, restart, action=True)
         self.assertIsInstance(built, p._ActionArgv)
         self.assertTrue(p._allowed_pvesh(built))
-        for bad in (['systemctl', 'restart', 'qemu-guest-agent.service'], ['systemctl', 'stop', 'nginx.service'],
+        for bad in (['systemctl', 'restart', 'qemu-guest-agent.service'], ['systemctl', 'restart', 'qemu-ga.service'], ['systemctl', 'stop', 'nginx.service'],
                     ['systemctl', 'restart', 'nginx.service', 'sshd.service'], ['systemctl', 'is-active', 'nginx.service'],
                     ['sh', '-c', 'systemctl restart nginx.service']):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

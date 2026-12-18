@@ -22,7 +22,8 @@ ACTIONS_ENV = 'HOMELAB_QGA_ACTIONS'
 OPERATIONS = {
     'restart': ('Dienst herstarten', 'De dienst in de gast herstart; verbindingen ermee worden kort onderbroken.'),
 }
-# The agent itself must stay reachable to report the outcome.
+# The agent itself must stay reachable to report the outcome (qemu-ga*/qemu-guest-agent* refused;
+# a custom Alias= of the agent unit is not detected: residual risk, documented).
 PROTECTED_UNITS = frozenset({'qemu-guest-agent.service'})
 ACTION_DEADLINE = 60
 VERIFY_DEADLINE = 15
@@ -40,7 +41,7 @@ def _check(cluster_slot, vmid, unit, operation):
     if cluster_slot not in proxmox_ops.SLOTS or type(vmid) is not int or not 100 <= vmid <= 999999999:
         raise ValueError('invalid target')
     pg._unit(unit)
-    if not unit.endswith('.service') or unit in PROTECTED_UNITS:
+    if not unit.endswith('.service') or unit in PROTECTED_UNITS or unit.startswith('qemu-g'):
         raise ValueError('only .service units other than the guest agent itself can be restarted')
     if operation not in enabled_actions():
         raise ValueError('Guest service actions are disabled; the owner enables them centrally (' + ACTIONS_ENV + ')')
