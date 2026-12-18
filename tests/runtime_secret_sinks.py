@@ -150,6 +150,27 @@ class SecretSinkRouteTests(unittest.IsolatedAsyncioTestCase):
                 await client.call_tool("secret_sink_link", {"sink": "host_credstore", "host": "node-b", "name": "x"})
         self.assertEqual(self.calls, [])
 
+    async def test_provider_delivery_tool_returns_a_pending_card_only(self):
+        import provider_delivery as pd
+        account, tunnel = "0" * 32, "1a2b3c4d-2222-4333-8444-5555deadbeef"
+        api_token = "synthetic-api-token-" + "z" * 20
+        seen = []
+
+        def http(path, token):
+            seen.append(path)
+            return {"id": tunnel, "name": "fixture-tunnel", "status": "inactive", "deleted_at": None}
+
+        with patch.object(pd, "credentials", return_value=(account, api_token)), patch.object(pd, "_http", side_effect=http):
+            async with self.client() as client:
+                r = (await client.call_tool("prepare_secret_delivery", {"provider": "cloudflare_tunnel", "tunnel_id": tunnel,
+                                                                        "host": "node-b"})).structured_content
+        self.assertEqual((r["action"], r["state"]), ("provider_secret_delivery", "pending"))
+        self.assertTrue(r["risk"].startswith("security / credential delivery"))
+        self.assertEqual(seen, ["/accounts/" + account + "/cfd_tunnel/" + tunnel])
+        self.assertNotIn(api_token, json.dumps(r))
+        self.assertFalse((self.store_dir / "cloudflared.token").exists())
+        self.assertEqual(core.status(r["id"])["state"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

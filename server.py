@@ -19,6 +19,7 @@ import mobile_review
 import web_upload
 import secret_entry
 import secret_sinks
+import provider_delivery
 import prompts
 import file_ops
 import export_store
@@ -983,6 +984,12 @@ async def coolify_app_secret_status(slot_id:str,timeout:int=0)->dict:
         current=await anyio.to_thread.run_sync(secret_entry.status,slot_id)
         if current['state']!=first['state']: break
     return current
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_secret_delivery(provider:Literal['cloudflare_tunnel'],tunnel_id:str,host:str,name:str=provider_delivery.DEFAULT_NAME)->ToolResult:
+    """Prepare ONE approval card to deliver a provider secret straight to a managed host, without the value passing through the model. provider cloudflare_tunnel: the connector token of one Cloudflare Tunnel (tunnel_id UUID) in the centrally configured account, fetched by the server only after approval with its server-side API token, written to the host_credstore sink (/etc/credstore/<name>, root 0600) and verified there by SHA-256. Off unless the operator configured CLOUDFLARE_ACCOUNT_ID, the server-side API token file and HOMELAB_SECRET_SINKS=host_credstore. Confirms the tunnel and whether the file exists now; never writes before approval. A security change: always the card, never retried; no service restart. Manual entry via secret_sink_link stays the fallback."""
+    return card(provider_delivery.prepare(provider,tunnel_id,host,name))
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':False},meta=AUTH_META)
 @performance_ops.measured('tool')

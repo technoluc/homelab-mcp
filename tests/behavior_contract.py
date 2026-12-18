@@ -72,6 +72,7 @@ ADDITIONS_ALLOWED = {
     "tool:proxmox_guest_check": "v0.14 A2: fixed read-only guest-agent profiles behind one central policy, default off",
     "tool:secret_sink_link": "v0.14 A4: owner-only entry into a centrally enabled built-in sink (default none); owner submit authorises one slot",
     "tool:secret_sink_status": "v0.14 A4: read-only slot status, never returns the value",
+    "tool:prepare_secret_delivery": "v0.14 A5: card-bound provider-to-host delivery (Cloudflare tunnel token), off without central account, token file and sink",
 }
 
 

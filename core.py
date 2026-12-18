@@ -470,6 +470,9 @@ def execute_claimed(token,row):
         elif row[2]=='proxmox_power':
             from proxmox_power import execute
             result=execute(token,json.loads(row[1]))
+        elif row[2]=='provider_secret_delivery':
+            from provider_delivery import execute
+            result=execute(token,json.loads(row[1]))
         elif row[2]=='proxmox_vm_create':
             from proxmox_provision import execute
             result=execute(token,json.loads(row[1]))
@@ -690,6 +693,9 @@ def risk_for(action):
                 'reboot': 'onderbreking / Proxmox-gast',
                 'stop': 'hoog / Proxmox-gast hard stoppen'}.get(action.get('operation'), 'high / arbitrary shell')
     if action.get('action')=='proxmox_vm_create': return 'wijziging / nieuwe Proxmox-VM aanmaken'
+    if action.get('action')=='provider_secret_delivery':
+        from provider_delivery import risk
+        return risk(action)
     if action.get('action')=='container_remove': return 'change / remove one stopped container (irreversible)'
     if action.get('action') in ('start','stop','restart'):
         return 'change' if action['action']=='start' else 'disruptive'
@@ -1432,6 +1438,9 @@ def pending_approval(token):
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='proxmox_power':
         from proxmox_power import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action']=='provider_secret_delivery':
+        from provider_delivery import review
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='proxmox_vm_create':
         from proxmox_provision import review

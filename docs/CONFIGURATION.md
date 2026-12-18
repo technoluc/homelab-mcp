@@ -78,6 +78,17 @@ verifies its SHA-256 on the host before an atomic rename, and is never placed in
 arguments, results, logs or the database. Failed or uncertain writes are not
 retried.
 
+Provider delivery (`prepare_secret_delivery`) lets the server fetch a secret
+from a provider after one approval card and hand it straight to a sink. The
+only provider is `cloudflare_tunnel` (the connector token of one Cloudflare
+Tunnel, fetched from the fixed host `api.cloudflare.com`). It is off unless the
+operator sets `CLOUDFLARE_ACCOUNT_ID` (32 hex characters), places an API token
+with only the Cloudflare Tunnel read permission in the server-side secret file
+`/run/secrets/homelab-inventory/cloudflare.api-token` (mode 0400, owned by the
+server user) and enables the `host_credstore` sink. Tool arguments only choose
+a tunnel UUID within that account and a configured managed host. Manual entry
+with `secret_sink_link` remains the fallback.
+
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
 names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,
 non-absolute or traversing paths, public diagnostic ranges and unsupported
