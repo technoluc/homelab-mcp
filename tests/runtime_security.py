@@ -129,12 +129,12 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class OpenBotRegistrationTests(unittest.TestCase):
-    """OpenBot 0.92.x registers by DCR with http://127.0.0.1:<port>/mcp-auth (then localhost) or its
-    fixed openbot.run sign-in return pages. Opt-in family; existing clients unchanged."""
+    """OpenBot 0.92.x registers by DCR with http://127.0.0.1:<port>/mcp-auth (then localhost).
+    Opt-in family, loopback only; existing clients unchanged."""
     OPENBOT_OK = ("http://127.0.0.1:28417/mcp-auth", "http://localhost:51234/mcp-auth",
-                  "http://127.0.0.1:28417/callback", "https://openbot.run/mcp-sign-in/web",
-                  "https://openbot.run/mcp-sign-in/app")
-    NEVER = ("openbot://mcp-auth", "https://openbot.run/oauth/mcp-callback", "http://192.0.2.5:3000/mcp-sign-in/web",
+                  "http://127.0.0.1:28417/callback")
+    NEVER = ("openbot://mcp-auth", "https://openbot.run/oauth/mcp-callback", "https://openbot.run/mcp-sign-in/web",
+             "https://openbot.run/mcp-sign-in/app", "http://192.0.2.5:3000/mcp-sign-in/web",
              "https://evil.example/mcp-auth", "https://openbot.run.evil.example/mcp-sign-in/web",
              "http://127.0.0.1:28417/mcp-auth/../admin", "https://openbot.run/mcp-sign-in/web/extra")
     EXISTING_OK = ("https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:33418/callback",

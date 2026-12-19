@@ -47,8 +47,8 @@ environment).
   connectors (CIMD `https://claude.ai/oauth/mcp-oauth-client-metadata`, redirect
   `https://claude.ai/api/mcp/auth_callback`). Unknown or empty explicit values fail closed at startup.
   `chatgpt` alone restores the previous behaviour. `openbot` (opt-in) adds OpenBot
-  0.92.x: loopback `/mcp-auth` and `/callback` on any port, plus the fixed return
-  pages `https://openbot.run/mcp-sign-in/web` and `/app`. OpenBot registers by DCR
+  0.92.x: loopback `/mcp-auth` and `/callback` on any port only (its web return pages
+  are not admitted until a need is shown). OpenBot registers by DCR
   and, after a refusal (HTTP 400 `invalid_redirect_uri`), only retries other host
   spellings, so without this family it reports that the login server does not accept it.
 - A refused registration is logged once, redacted: `OAuth client registration refused:

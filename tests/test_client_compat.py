@@ -33,7 +33,7 @@ class OAuthFamilyTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1/mcp-auth", patterns)
         for pattern in patterns:
             self.assertNotIn("*", pattern)
-            self.assertTrue(pattern.startswith(("http://127.0.0.1/", "http://localhost/", "https://openbot.run/mcp-sign-in/")))
+            self.assertTrue(pattern.startswith(("http://127.0.0.1/", "http://localhost/")))  # loopback only
 
     def test_unknown_or_empty_explicit_value_fails_closed(self):
         for value in ("chatgpt,unknown", "*", ",", "localhost"):

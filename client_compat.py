@@ -38,14 +38,12 @@ OAUTH_CLIENT_PROFILES = {
                'https://claude.com/api/mcp/auth_callback'),
     # OpenBot (desktop/server app, 0.92.x) as an outgoing Streamable HTTP MCP client.
     # It registers by DCR with its loopback listener http://127.0.0.1:<port>/mcp-auth
-    # (retrying localhost), falls back to /callback, or uses its fixed sign-in
-    # return pages on openbot.run for the web and app clients. Not enabled by
-    # default. Deliberately excluded: the openbot:// private-use scheme, the
-    # vendor relay and any private-address or wildcard host.
+    # (retrying localhost) or falls back to /callback. Not enabled by default.
+    # Loopback only: OpenBot's web/app return pages, the openbot:// scheme, the
+    # vendor relay and any private-address or wildcard host stay refused until a
+    # need is shown.
     'openbot': ('http://127.0.0.1/mcp-auth', 'http://localhost/mcp-auth',
-                'http://127.0.0.1/callback', 'http://localhost/callback',
-                'https://openbot.run/mcp-sign-in/web',
-                'https://openbot.run/mcp-sign-in/app'),
+                'http://127.0.0.1/callback', 'http://localhost/callback'),
 }
 DEFAULT_OAUTH_CLIENTS = ('chatgpt', 'claude-code', 'codex')
 OAUTH_CLIENTS_SETTING = 'HOMELAB_OAUTH_CLIENTS'
