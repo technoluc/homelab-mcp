@@ -289,7 +289,9 @@ KNOWN_HOSTS = "/ssh/known_hosts"
 HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub", "/proc/sys/kernel/random/boot_id"]
 CONN_ARGV = ["ss", "-Htn", "state", "established"]
 SESSION_HOLD = 8        # seconds the trusted-host session stays open
-SESSION_SETTLE = 1.0    # seconds before the guest read, so the session is established
+SESSION_SETTLE = 1.0    # seconds before the first guest read, so the session can be established
+PROOF_POLL = 0.5        # seconds between process reads while the session has not shown up yet
+MAX_PROOF_READS = 12    # process reads per proof at most
 # The session also carries a fresh server nonce as $0 and reports its own PID. Hosts whose SSH server
 # keeps no kernel socket for the session (Tailscale SSH serves it from tailscaled) are proven by the
 # guest listing exactly that process: PROC_ARGV, read while the session is open, must show one process
@@ -427,10 +429,20 @@ def process_seen(pgrep_out, nonce, pid):
     return len(hits) <= MAX_PROOF_HITS and hits.count(str(pid)) == 1
 
 
-def prove_same_machine(basis, guest_read, guest_boot):
+def _session_listed(pgrep_out, nonce):
+    """Whether a listing shows this nonce on something other than Tailscale's launcher (which can appear
+    before the session's own process). Only decides when to stop reading; proof is process_seen."""
+    return any(l.rstrip().endswith(" " + PROOF_TAG + nonce) and " be-child " not in l
+               for l in str(pgrep_out).splitlines()[:MAX_PROC_LINES + 1])
+
+
+def prove_same_machine(basis, guest_read, guest_boot, diag=None):
     """'proven', 'refuted' (another machine) or None (no decision). guest_read(argv) runs one fixed
-    guest-agent read and returns its output or None; both reads run while the trusted-host session is open
-    and before the server learns that session's endpoints and PID."""
+    guest-agent read and returns its output or None; the reads run while the trusted-host session is open
+    and before the server learns that session's endpoints and PID. The SSH handshake to the trusted host
+    can take longer than SESSION_SETTLE, so the process listing is read again (every PROOF_POLL seconds)
+    until it shows this nonce or the session has ended. diag, when given, receives booleans and counts
+    that explain an undecided result (never the nonce, addresses or process lines)."""
     import secrets
     import threading
     nonce = secrets.token_hex(16)
@@ -438,17 +450,33 @@ def prove_same_machine(basis, guest_read, guest_boot):
     t = threading.Thread(target=lambda: seen.update(host=basis_session(basis, nonce)), daemon=True)
     t.start()
     time.sleep(SESSION_SETTLE)
+    listings = []
+    while len(listings) < MAX_PROOF_READS:
+        out = guest_read(PROC_ARGV)
+        if out is None:
+            break
+        listings.append(out)
+        if _session_listed(out, nonce) or not t.is_alive():
+            break
+        time.sleep(PROOF_POLL)
     sockets = guest_read(CONN_ARGV)
-    procs = guest_read(PROC_ARGV)
     t.join(SESSION_HOLD + 30)
     host = None if t.is_alive() else seen.get("host")
+    d = {"host_session": host is not None, "process_reads": len(listings), "socket_listing": sockets is not None}
+    if diag is not None:
+        diag.update(d)
     if host is None:
         return None
-    if host["boot"] != guest_boot:
+    d["boot_match"] = host["boot"] == guest_boot
+    d["process_hits"] = max([sum(1 for l in str(o).splitlines()[:MAX_PROC_LINES + 1] if l.rstrip().endswith(" " + PROOF_TAG + nonce))
+                             for o in listings] or [0])
+    d["pid_match"] = any(process_seen(o, nonce, host["pid"]) for o in listings)
+    d["socket_match"] = bool(host["conn"] is not None and sockets is not None and connection_seen(sockets, host["conn"]))
+    if diag is not None:
+        diag.update(d)
+    if not d["boot_match"]:
         return "refuted"
-    if host["conn"] is not None and sockets is not None and connection_seen(sockets, host["conn"]):
-        return "proven"
-    return "proven" if procs is not None and process_seen(procs, nonce, host["pid"]) else None
+    return "proven" if d["socket_match"] or d["pid_match"] else None
 
 
 def basis_of(resolved):
@@ -563,7 +591,8 @@ def verify_identity(resolved):
                     "reason": "the guest's host key differs from the trusted key (another machine, reused VMID or re-installed guest)"}
         # The public key alone proves nothing (root in the guest can copy it): the guest must show the
         # trusted host's live SSH session, see prove_same_machine.
-        proof = prove_same_machine(basis, lambda argv: read(argv)[0] if keep[0] is None else None, guest_boot[0])
+        diag = {}
+        proof = prove_same_machine(basis, lambda argv: read(argv)[0] if keep[0] is None else None, guest_boot[0], diag)
     finally:
         _release(key, keep[0])
     if proof == "refuted":
@@ -572,7 +601,8 @@ def verify_identity(resolved):
                 "reason": "the guest is not the machine that holds the trusted key (boot id differs)"}
     if proof != "proven":
         return {"state": "verification_pending", "basis": basis,
-                "reason": "trusted host's live session not confirmed in the guest (unreachable or not the same machine); retry"}
+                "reason": "trusted host's live session not confirmed in the guest (unreachable or not the same machine); retry",
+                "proof": diag}
     with core.transaction() as db:
         _bindings_table(db)
         db.execute("BEGIN IMMEDIATE")

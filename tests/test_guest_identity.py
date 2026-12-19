@@ -270,6 +270,59 @@ class LiveSessionProofTests(unittest.TestCase):
             self.assertEqual(r['identity']['state'], 'verification_pending', procs)
             self.assertEqual(self.stored(), [])
 
+    def _late(self, listings, hold=0.3):
+        """prove_same_machine against a host session that takes `hold` seconds (slow SSH handshake) and a
+        guest whose process listings follow `listings` (the last one repeats)."""
+        n = "0123456789abcdef0123456789abcdef"
+        calls = []
+
+        def read(argv):
+            if argv == g.CONN_ARGV:
+                return ""
+            calls.append(argv)
+            return listings[min(len(calls), len(listings)) - 1] % {"n": n}
+
+        def session(basis, nonce):
+            import time
+            time.sleep(hold)
+            return {"conn": None, "boot": BOOT, "pid": 4711}
+        diag = {}
+        with patch("secrets.token_hex", return_value=n), patch.object(g, "SESSION_SETTLE", 0), \
+             patch.object(g, "PROOF_POLL", 0.05), patch.object(g, "basis_session", side_effect=session):
+            result = g.prove_same_machine("configured:node-c", read, BOOT, diag)
+        return result, diag, len(calls)
+
+    def test_a_session_that_shows_up_late_is_still_proven(self):
+        # 0.15.3 live: the SSH handshake to a Tailscale host outlasted SESSION_SETTLE, so one early read saw nothing.
+        session = "4711 sh -c x mcp-proof-%(n)s\n"
+        result, diag, reads = self._late(["", "", session])
+        self.assertEqual(result, "proven")
+        self.assertEqual(reads, 3)
+        self.assertTrue(diag["pid_match"])
+
+    def test_the_launcher_alone_does_not_stop_the_reads(self):
+        child = "4690 /usr/sbin/tailscaled be-child ssh --uid=1000 --cmd=sh -c x mcp-proof-%(n)s\n"
+        session = "4711 sh -c x mcp-proof-%(n)s\n"
+        result, diag, reads = self._late([child, child + session])
+        self.assertEqual((result, reads, diag["process_hits"]), ("proven", 2, 2))
+
+    def test_a_session_that_never_shows_up_is_undecided_and_explained(self):
+        result, diag, reads = self._late(["1 /sbin/init\n"])
+        self.assertIsNone(result)
+        self.assertGreater(reads, 1)
+        self.assertLessEqual(reads, g.MAX_PROOF_READS)
+        self.assertEqual({k: diag[k] for k in ("host_session", "boot_match", "pid_match", "socket_match", "process_hits")},
+                         {"host_session": True, "boot_match": True, "pid_match": False, "socket_match": False, "process_hits": 0})
+        self.assertNotIn("0123456789abcdef", json.dumps(diag))
+        # Another PID with the nonce ends the reads but proves nothing.
+        result, diag, reads = self._late(["4712 sh -c x mcp-proof-%(n)s\n"])
+        self.assertEqual((result, reads, diag["process_hits"], diag["pid_match"]), (None, 1, 1, False))
+
+    def test_pending_result_carries_the_proof_diagnosis(self):
+        r = check(Guest(sessions=""), 'failed_units', prebind=False)
+        proof = r['identity']['proof']
+        self.assertEqual((proof['host_session'], proof['pid_match'], proof['socket_match']), (True, False, False))
+
     def test_a_process_on_another_boot_still_refutes(self):
         n = "0123456789abcdef0123456789abcdef"
         procs = "4711 sh -c x mcp-proof-%s\n" % n
