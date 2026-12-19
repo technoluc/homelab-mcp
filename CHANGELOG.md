@@ -8,6 +8,16 @@ Additive tools only (see `docs/design/v0.14-autonomous-infrastructure.md`). Upgr
 - `proxmox_guest_info` stays off after an upgrade: `HOMELAB_QGA_INFO=on` enables the fixed information reads centrally; guests tagged `mcp-qga-deny` are always excluded.
 - Onboarding, secret sinks, provider delivery and guest service actions stay off until enabled centrally.
 
+## 0.13.2
+
+Maintenance release. No tool, schema, annotation, visibility or approval-routing change.
+
+- Release automation (E6a): a merged version bump on `main` starts the release; `release.yml` plans with exact commit, check and tag rules, waits for the protected `release` environment, publishes and verifies the image against the commit; the verified image `vX.Y.Z` and the release manifest are the release record (no git tag is created, so `v*` tag protection stays administrator-only; `GITHUB_TOKEN` with `contents: read` and `packages: write`). An unclear registry lookup never rebuilds or overwrites a release image. `housekeeping.yml` lists provably redundant CI probe branches as a dry run and deletes them only after owner acceptance (`HOUSEKEEPING_DELETE`). Deployments stay manual in Coolify and run through the existing card-bound redeploy (see `docs/RELEASING.md`).
+- OAuth: opt-in client family `openbot` for OpenBot 0.92.x as an outgoing Streamable HTTP MCP client. It allows only OpenBot's loopback redirects `http://127.0.0.1|localhost:<port>/mcp-auth` and `/callback`. Not in the default; enable it in `HOMELAB_OAUTH_CLIENTS`. OpenBot's web return pages, the `openbot://` scheme, the vendor relay and private-address hosts stay refused. Existing families are unchanged.
+- A refused dynamic client registration logs one redacted line (error code and redirect class; no body, client name, query, credential or private address).
+- Web review: a click after the 5-minute review session now shows "Reviewsessie verlopen · niets beslist" with a link to sign in again, instead of the generic access page; with a valid session a refused decision (card expired, decided elsewhere, stale form) says "Keuze niet verwerkt · niets beslist" with a link to the current status; a failed or slow login says nothing was decided; the review page shows when the session and the card end. Authorization and every HTTP status code are unchanged.
+- `clientInfo` names containing `openbot` get the fixed label `openbot` (text-only presentation unless the UI extension is announced).
+
 ## 0.13.1
 
 Reliability release. No tool, schema, annotation, visibility or approval-routing change.

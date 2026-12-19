@@ -1,14 +1,66 @@
 # Releasing and repository protection
 
-## Release flow
+## Release flow (automated, E6a)
 
-1. Merge to `main` through a pull request with green `CI` and `privacy` checks.
-2. Bump `plugin.json` and `CHANGELOG.md`, then tag the commit on `main` as `vX.Y.Z`.
-3. The `release` workflow waits for approval in the protected `release` environment, checks that the tag is on `main`, runs the privacy check and publishes `ghcr.io/<owner>/homelab-mcp:vX.Y.Z` for amd64 and arm64.
-4. Deployments pin the published digest (`image: ghcr.io/<owner>/homelab-mcp@sha256:…`), never a tag.
-5. Before changing the pinned digest, validate the deployment's own configuration with the new image, without network:
-   `docker run --rm --network none --mount type=bind,source=$PWD/homelab.yaml,target=/config/homelab.yaml,readonly --entrypoint python ghcr.io/<owner>/homelab-mcp@sha256:… homelab_config.py validate /config/homelab.yaml`
-6. After the deployment, `auth_check.identity.software_commit` must equal the tagged commit and `config_commit` the deployed configuration commit; the container healthcheck reads only `/healthz`.
+The owner decides; automation does the mechanical steps. Nobody copies a digest or
+deletes a branch by hand. The release record is the verified image `vX.Y.Z` (its
+`org.opencontainers.image.revision` names the commit) plus the release manifest; the
+automation creates no git tags, so `v*` tag protection stays administrator-only and
+needs no bypass actor.
+
+| Step | Who | What happens |
+| --- | --- | --- |
+| 1 | agent | Release pull request: `plugin.json` version bump, `CHANGELOG.md`, evidence (CI, privacy gate, contracts). |
+| 2 | **owner decision** | "Release vX.Y.Z" approved; the agent merges at the exact reviewed head (`sha` guard). |
+| 3 | automation | `CI` on `main` → `release.yml` `plan` reads the registry first: an existing image `vX.Y.Z` of this commit means already released; of another commit it refuses a version bump (never a quiet skip); an image without identity, a git tag and image that name different commits, or an unclear registry lookup (never counted as "absent") are refused; an existing release tag must carry a verified image of that commit. Then: version newer than every tag, tag and image free, commit equals `main`, required checks `checks` and `scan` green on that exact commit (waits up to 10 minutes for them). Anything else: skip (no version bump) or refuse (drift, red or missing check, older version). |
+| 4 | **owner approval** | Protected `release` environment (existing reviewer rule). |
+| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), release manifest as artifact and step summary. |
+| 6 | agent | Reads the manifest, validates the private configuration with the exact image in a trusted environment (configuration repository's own CI, or `scripts/validate.sh <image@digest>` locally), takes and verifies the state backup (`app_backup`, `app_backup_verify`), records baseline and rollback digest, opens the configuration pull request with the digest bump. |
+| 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head. The application stays on manual deployments only, so merging changes nothing in production. |
+| 7a | agent → **owner approval card** | The agent prepares the existing card-bound redeploy of the server's own application (`coolify_app_configure`, `redeploy=true`, no environment change). The card binds application, server and configuration fingerprint; the owner approves it once through the approval link or widget (never in Coolify). The job queues the deployment (`redeploy_queued_self`: the server restarts itself). |
+| 7b | agent | Deployment verification: `coolify_list_deployments` shows a new deployment of exactly the merged configuration commit, `coolify_deployment_status` finished, container healthy (`/healthz`), and `auth_check.identity` reports `software_commit` = the release commit and `config_commit` = the merged configuration commit. |
+| 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client). On a confirmed regression: revert the configuration merge on `main` (previous digest), then the same card-bound redeploy (7a) and the same verification (7b); restore the state backup only with its own card. Updates the release checkpoint. |
+| weekly | automation | `housekeeping.yml` lists `claude/ci-probe-*` branches that are provably redundant (`scripts/stale_probe_refs.py`) as a dry run; it deletes them only after the owner accepted a dry run once by setting the repository variable `HOUSEKEEPING_DELETE=true`. Actions runs are kept. Prefer draft pull requests over probe branches for CI. |
+
+An administrator may still tag the release commit by hand afterwards (optional,
+cosmetic): that run (`push: tags`) finds the existing image, verifies it and never
+rebuilds. A tag on a commit without its release image fails the plan loudly.
+
+**Settings this flow needs (owner decision, apply once).** Minimal; every existing
+boundary stays (owner reviewer on `release`, pull requests and required checks on
+`main`, administrator-only tag moves and deletions, manual deployments only in Coolify):
+
+1. Environment `release`: keep the owner as required reviewer; allow the branch `main`
+   next to the `v*` tag policy (`release.yml` runs from `main` after `CI`):
+   `gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch`
+2. Actions → General → Workflow permissions: "Read repository contents and packages
+   permissions" as the default (every job asks for what it needs), and "Allow GitHub
+   Actions to create and approve pull requests" off.
+3. Tags: nothing to change. The existing `release tags` ruleset (creation, update,
+   deletion, non-fast-forward; bypass administrators) stays as it is: the workflow never
+   writes refs (the GitHub Actions app is not offered as a bypass actor in this
+   repository's ruleset settings, so no bypass is possible or needed).
+4. Private configuration repository: an Actions budget for `validate.yml`, or keep the
+   agent-side validation in a trusted environment (step 6) as the release evidence.
+
+**Break-glass (when the MCP server itself is down or broken after a deployment).**
+Steps 1–5 need no MCP. Deployment, verification and rollback (7a, 7b, 8) normally run
+through MCP; if it cannot be used:
+
+1. Owner, in GitHub: revert the configuration merge commit on `main` (previous digest).
+2. Owner, in Coolify: press Deploy once for the Homelab MCP application (manual
+   deployments only stays on).
+3. Check without MCP: `curl -fsS https://<public-host>/healthz` returns OK, and a
+   connected client's `auth_check` shows the previous `software_commit`.
+4. Restore the state backup only if the failed version wrote state the previous one
+   cannot read (its own owner decision).
+
+A configuration merge that is not yet deployed (7 done, 7a not possible) is reverted
+the same way, so `main` never names a digest that is not running unless a deployment
+is pending with the owner.
+
+No personal access token, no new credential, no broader permission: the workflow uses
+`GITHUB_TOKEN` with `contents: read` and `packages: write` in the protected job only.
 
 ## Repository settings (apply once, as an administrator)
 
@@ -37,7 +89,7 @@ gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
 JSON
 ```
 
-Environment `release` with the owner as required reviewer and deployments limited to `v*` tags:
+Environment `release` with the owner as required reviewer and deployments limited to `main` and `v*` tags:
 
 ```sh
 gh api -X PUT repos/<owner>/<repo>/environments/release --input - <<'JSON'
@@ -45,6 +97,7 @@ gh api -X PUT repos/<owner>/<repo>/environments/release --input - <<'JSON'
  "deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
 gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch
 ```
 
 Also enable secret scanning and push protection under Settings → Code security.

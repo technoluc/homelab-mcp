@@ -116,6 +116,92 @@ class WebReviewTests(unittest.TestCase):
         self.assertIn('remote processtop niet bevestigd',text)
         self.assertEqual(m.shell_timing_html({'action':'file_upload','timeout':7200}),'')
 
+    def routes(self):
+        routes={}
+        class Collector:
+            def custom_route(self,path,methods):
+                def register(fn):
+                    routes[(path,tuple(methods))]=fn
+                    return fn
+                return register
+        m.register(Collector())
+        self.enterContext(patch.dict('os.environ',{'WEB_APPROVALS_ENABLED':'true'}))
+        return routes
+
+    def post_decision(self,routes,token,sid,csrf,decision='approve'):
+        import asyncio
+        from types import SimpleNamespace
+        from urllib.parse import urlencode
+        body=urlencode({'csrf':csrf,'decision':decision}).encode()
+        async def read(): return body
+        request=SimpleNamespace(path_params={'action_id':token},cookies={m.COOKIE:sid} if sid else {},
+                                headers={'origin':m.origin(),'content-type':'application/x-www-form-urlencoded','content-length':str(len(body))},
+                                body=read)
+        return asyncio.run(routes[('/approvals/{action_id}/decision',('POST',))](request))
+
+    def test_expired_session_says_nothing_was_decided(self):
+        # Owner clicked after the 5-minute review session ended: clear page, card untouched.
+        routes=self.routes()
+        a=core.prepare_shell('node-a','id')
+        sid,_=m.create_session(time.time()+120,a['id'])
+        q,fp=core.review_queue(a['id'])
+        csrf=m.csrf_for(m.session(sid,a['id'])[0],a['id'],fp)
+        with core.transaction() as db: db.execute('UPDATE web_review_sessions SET expires=0')
+        r=self.post_decision(routes,a['id'],sid,csrf)
+        body=r.body.decode()
+        self.assertEqual(r.status_code,403)
+        self.assertIn('Reviewsessie verlopen · niets beslist',body)
+        self.assertIn('href="/approvals/'+a['id']+'"',body)
+        self.assertNotIn('pending',body)  # nothing about the action to a requester without a session
+        self.assertEqual(core.status(a['id'])['state'],'pending')
+        # No session cookie at all: same page, still nothing decided.
+        r=self.post_decision(routes,a['id'],None,csrf)
+        self.assertEqual(r.status_code,403)
+        self.assertEqual(core.status(a['id'])['state'],'pending')
+
+    def test_valid_session_but_expired_card_shows_the_real_state(self):
+        routes=self.routes()
+        a=core.prepare_shell('node-a','id')
+        sid,_=m.create_session(time.time()+120,a['id'])
+        q,fp=core.review_queue(a['id'])
+        csrf=m.csrf_for(m.session(sid,a['id'])[0],a['id'],fp)
+        with core.transaction() as db: db.execute('UPDATE actions SET expires=1 WHERE id=?',(a['id'],))
+        r=self.post_decision(routes,a['id'],sid,csrf)
+        self.assertEqual(r.status_code,403)  # same refusal as before, clearer text
+        self.assertIn('Keuze niet verwerkt · niets beslist',r.body.decode())
+        self.assertIn('href="/approvals/'+a['id']+'"',r.body.decode())
+        self.assertNotEqual(core.status(a['id'])['state'],'queued')
+        # A stale or wrong form never decides either.
+        b=core.prepare_shell('node-a','hostname')
+        sid2,_=m.create_session(time.time()+120,b['id'])
+        r=self.post_decision(routes,b['id'],sid2,'wrong')
+        self.assertEqual(r.status_code,403)
+        self.assertEqual(core.status(b['id'])['state'],'pending')
+        # The normal path is unchanged: one decision, then the status page.
+        q,fp=core.review_queue(b['id'])
+        r=self.post_decision(routes,b['id'],sid2,m.csrf_for(m.session(sid2,b['id'])[0],b['id'],fp),'reject')
+        self.assertEqual(r.status_code,303)
+        self.assertEqual(core.status(b['id'])['state'],'rejected')
+        r=self.post_decision(routes,b['id'],sid2,'x','approve')
+        self.assertEqual(r.status_code,403)
+        self.assertEqual(core.status(b['id'])['state'],'rejected')
+
+    def test_review_page_shows_session_and_card_deadlines_and_login_failure_is_explained(self):
+        import asyncio
+        from types import SimpleNamespace
+        routes=self.routes()
+        a=core.prepare_shell('node-a','id')
+        sid,_=m.create_session(time.time()+120,a['id'])
+        request=SimpleNamespace(path_params={'action_id':a['id']},cookies={m.COOKIE:sid},query_params={})
+        body=asyncio.run(routes[('/approvals/{action_id}',('GET',))](request)).body.decode()
+        self.assertIn('Deze reviewsessie loopt tot ',body)
+        self.assertIn('de kaart zelf tot ',body)
+        callback=routes[('/approvals/callback',('GET',))]
+        bad=SimpleNamespace(query_params={'state':'x','code':'y'},cookies={})
+        r=asyncio.run(callback(bad))
+        self.assertEqual(r.status_code,403)
+        self.assertIn('Inloggen niet voltooid · niets beslist',r.body.decode())
+
     def test_status_page_route_presents_scheduler_and_keeps_raw_details(self):
         import asyncio
         from types import SimpleNamespace
