@@ -299,6 +299,7 @@ SESSION_SCRIPT = 'printf "%s\\n" "$SSH_CONNECTION"; cat /proc/sys/kernel/random/
 PROOF_TAG = "mcp-proof-"
 PROC_ARGV = ["pgrep", "-af", PROOF_TAG]
 MAX_PROC_LINES = 64
+MAX_PROOF_HITS = 4      # the session itself plus launchers that carry the whole command (tailscaled be-child)
 
 
 def session_argv(nonce):
@@ -415,13 +416,15 @@ def connection_seen(ss_out, conn):
 
 
 def process_seen(pgrep_out, nonce, pid):
-    """True when the guest's `pgrep -af mcp-proof-` lists exactly one process whose arguments end in this
-    session's nonce, with the PID the trusted host reported. Refuses floods (more than MAX_PROC_LINES)."""
+    """True when the guest's `pgrep -af mcp-proof-` lists exactly one process with the PID the trusted host
+    reported whose arguments end in this session's nonce. Tailscale SSH also lists its launcher
+    (`tailscaled be-child ssh ... --cmd=<whole command>`) with another PID, so a few hits are normal;
+    floods (more than MAX_PROC_LINES lines or MAX_PROOF_HITS hits) prove nothing."""
     lines = str(pgrep_out).splitlines()
     if len(lines) > MAX_PROC_LINES:
         return False
     hits = [l.split(None, 1)[0] for l in lines if l.rstrip().endswith(" " + PROOF_TAG + nonce)]
-    return len(hits) == 1 and hits[0] == str(pid)
+    return len(hits) <= MAX_PROOF_HITS and hits.count(str(pid)) == 1
 
 
 def prove_same_machine(basis, guest_read, guest_boot):
