@@ -10,6 +10,7 @@ Efficiency & Intelligence. One additive tool and two optional parameters; no exi
 - `prepare_container_action` names the required full 64-character container ID.
 - Behaviour contract: a reviewed optional input parameter (`param:<tool>.<name>`, with a default) is the only accepted input-schema change.
 - E5 (widget polling, report latency) assessed: not built without a measured need.
+- `oauth_client` label (OpenBot 0.14.0 live test): behind the OAuth proxy the label was derived from the upstream identity, whose synthesized client always classified as `loopback`, for every client. It now comes from the registration bound to the presented access token; a token without one is `unknown`. No reconnect needed, no OAuth change. This also makes the OpenBot-only approval sentence from 0.14.0 apply for the first time.
 
 ## 0.14.0
 
