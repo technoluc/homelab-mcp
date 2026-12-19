@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.3
+
+OpenBot follow-up. No tool, schema, annotation, visibility, risk or approval-routing change.
+
+- `auth_check.client_profile.oauth_client`: the OAuth client family from the server's own registration behind the access token (`openbot`, `chatgpt`, `claude`, `loopback`, `other`, `unknown`). OpenBot's provider CLI reports itself as `claude-code`, so `clientInfo` alone named the wrong client in the 0.13.2 acceptance.
+- For OpenBot registrations only, the text-only approval instruction adds one explicit sentence to keep calling `job_wait` in the same turn (the owner approves in the browser and sends no chat message). All other clients keep the exact 0.13.2 instruction.
+
 ## 0.13.2
 
 Maintenance release. No tool, schema, annotation, visibility or approval-routing change.

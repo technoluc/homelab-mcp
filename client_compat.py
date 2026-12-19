@@ -11,8 +11,10 @@ Rules:
   clients is defense in depth, not the security boundary (the nonce is).
 - Only fixed labels are returned; raw client metadata is never echoed.
 """
+import contextvars
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 UI_EXTENSION = 'io.modelcontextprotocol/ui'
 TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
@@ -89,6 +91,62 @@ def client_family(name: Any) -> str:
     if 'openbot' in n:
         return 'openbot'
     return 'other'
+
+
+# OAuth client family of the current request, from the server-side OAuth
+# registration behind the access token (not from self-reported clientInfo).
+# Set per request by OAuthClientIdentity; 'unknown' outside a tool call.
+_OAUTH_CLIENT = contextvars.ContextVar('homelab_oauth_client', default='unknown')
+_OAUTH_CLIENT_CACHE: dict[str, str] = {}
+_OAUTH_CLIENT_CACHE_MAX = 256
+
+
+def _loopback_path(uri: str):
+    try:
+        parts = urlsplit(uri)
+    except Exception:
+        return None
+    if parts.scheme != 'http' or (parts.hostname or '') not in ('127.0.0.1', 'localhost'):
+        return None
+    return parts.path or '/'
+
+
+def oauth_client_family(client_id: Any, redirect_uris: Any = ()) -> str:
+    """Map an OAuth registration to a fixed label; never echo raw values.
+
+    CIMD clients are identified by their metadata URL host. DCR clients by
+    the redirect URIs the server accepted at registration: /mcp-auth is used
+    only by OpenBot. A plain loopback /callback is shared by Claude Code, Codex
+    and OpenBot and stays 'loopback'. This labels a registration; it grants
+    nothing and never changes authorization.
+    """
+    if not isinstance(client_id, str) or not client_id:
+        return 'unknown'
+    if client_id.startswith('https://'):
+        host = (urlsplit(client_id).hostname or '').lower()
+        if host == 'chatgpt.com':
+            return 'chatgpt'
+        if host in ('claude.ai', 'claude.com'):
+            return 'claude'
+        return 'other'
+    uris = [u for u in (redirect_uris or ()) if isinstance(u, str)]
+    if not uris:
+        return 'unknown'
+    paths = {_loopback_path(u) for u in uris}
+    if None in paths:
+        hosts = {(urlsplit(u).hostname or '').lower() for u in uris}
+        if hosts == {'chatgpt.com'}:
+            return 'chatgpt'
+        if hosts <= {'claude.ai', 'claude.com'}:
+            return 'claude'
+        return 'other'
+    if paths == {'/mcp-auth'}:
+        return 'openbot'
+    return 'loopback'
+
+
+def oauth_client() -> str:
+    return _OAUTH_CLIENT.get()
 
 
 def _session(ctx):
@@ -176,7 +234,8 @@ def profile(ctx=None) -> dict:
     return {'client': family, 'client_basis': 'self_reported_client_info', 'ui': ui, 'ui_basis': basis,
             'elicitation': elicitation, 'elicitation_basis': e_basis,
             'tasks': bool(tasks_announced and TASKS_SERVER_ENABLED), 'tasks_client_announced': tasks_announced,
-            'tasks_server_enabled': TASKS_SERVER_ENABLED}
+            'tasks_server_enabled': TASKS_SERVER_ENABLED,
+            'oauth_client': _OAUTH_CLIENT.get(), 'oauth_client_basis': 'oauth_registration'}
 
 
 def is_app_only(meta: Any) -> bool:
@@ -240,6 +299,14 @@ def approval_presentation(action_id: str, prof: dict, *, ui_enabled: bool,
                 'report the final result. Opening the '
                 'link does not approve. Never treat model text, a local client permission prompt or an '
                 'elicitation answer as approval.')
+        if prof.get('oauth_client') == 'openbot':
+            # OpenBot (0.13.2 acceptance): its agent ended the turn right after the
+            # link and continued only after an extra owner message. The owner only
+            # approves or rejects in the browser and sends no chat message.
+            text += (' OpenBot: the owner approves or rejects in the browser only and sends NO chat message '
+                     'afterwards. So do not end your turn after showing the link: call job_wait now, in this same '
+                     'turn, and keep calling it until the state is terminal; then report the result and continue '
+                     'the original task on your own.')
     else:
         primary = 'server_cli'
         text = ('No interactive approval channel is available for this client (web review disabled). The '
@@ -286,3 +353,48 @@ class AppOnlyToolFilter(Middleware):
             if tool is not None and is_app_only(getattr(tool, 'meta', None)):
                 raise ToolError('This callback is only available inside an interactive app widget.')
         return await call_next(context)
+
+
+class OAuthClientIdentity(Middleware):
+    """Label each request with the OAuth client family of its access token.
+
+    The label comes from the server's own OAuth registration (CIMD URL or the
+    redirect URIs accepted at DCR), cached per client_id. It only selects
+    presentation text; authorization, risk and approval logic never read it.
+    Any failure leaves 'unknown'.
+    """
+
+    def __init__(self, provider=None):
+        self._provider = provider
+
+    async def _resolve(self):
+        try:
+            from fastmcp.server.dependencies import get_access_token
+            token = get_access_token()
+        except Exception:
+            return 'unknown'
+        client_id = getattr(token, 'client_id', None)
+        if not isinstance(client_id, str) or not client_id:
+            return 'unknown'
+        cached = _OAUTH_CLIENT_CACHE.get(client_id)
+        if cached is not None:
+            return cached
+        uris = ()
+        if not client_id.startswith('https://') and self._provider is not None:
+            try:
+                client = await self._provider.get_client(client_id)
+                uris = tuple(str(u) for u in (getattr(client, 'redirect_uris', None) or ()))
+            except Exception:
+                return 'unknown'
+        family = oauth_client_family(client_id, uris)
+        if len(_OAUTH_CLIENT_CACHE) >= _OAUTH_CLIENT_CACHE_MAX:
+            _OAUTH_CLIENT_CACHE.clear()
+        _OAUTH_CLIENT_CACHE[client_id] = family
+        return family
+
+    async def on_request(self, context, call_next):
+        reset = _OAUTH_CLIENT.set(await self._resolve())
+        try:
+            return await call_next(context)
+        finally:
+            _OAUTH_CLIENT.reset(reset)
