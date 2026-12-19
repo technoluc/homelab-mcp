@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1
+
+- Network discovery (live finding on 0.16.0): neighbours on host-local container and overlay bridges (`docker0`, `br-<id>`, `veth*`, `docker_gwbridge`, CNI/flannel/calico/vxlan, `tailscale0`) are no longer reported as LAN devices. Docker reuses the same private addresses on every host, which showed up as IP/MAC conflicts. Real LAN interfaces and bridges (`eth0`, `br0`, `vmbr0`) are unchanged.
+
 ## 0.16.0
 
 Owner decisions of 2026-12-19 (S1 central sudo, combined discovery, journal_tail). No tool name, input schema, annotation, risk class or approval route changed; one reviewed tool description (prepare_host_onboarding). Everything new is off or evidence-only until the owner switches it on.
