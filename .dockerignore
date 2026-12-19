@@ -46,6 +46,7 @@
 !provider_delivery.py
 !arcane_ops.py
 !topology_correlation.py
+!network_discovery.py
 !inventory_secrets.py
 !mobile_review.py
 !tests/

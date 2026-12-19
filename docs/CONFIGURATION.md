@@ -32,6 +32,16 @@ other secrets. Onboarded hosts use it only when `HOMELAB_ONBOARDED_SUDO=password
 elevate without one, and Docker stays refused. Every `SUDO_PASSWORD_*` value and
 the default are redacted from outputs and logs.
 
+Network discovery (0.16.0): `infra_refresh` also runs two fixed reads on each
+configured host whose inventory read worked (at most 16): `tailscale status --json`
+and `ip -j neigh show`, projected on the host to names, Tailscale IPs, OS, online
+state, subnet routes and neighbour IP/MAC. Neighbours outside `diagnostics.cidrs`
+are dropped; user, login, key and endpoint data never leave the host. The result
+is topology evidence only (management configured, onboarded or discovered) and
+adds no host, address or access. Nothing to configure per host; set
+`HOMELAB_NETWORK_DISCOVERY=off` to send none of these reads (any other value than
+`on` or empty also counts as off).
+
 Validate before deploying:
 
 ```
