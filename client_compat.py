@@ -116,8 +116,9 @@ def oauth_client_family(client_id: Any, redirect_uris: Any = ()) -> str:
 
     CIMD clients are identified by their metadata URL host. DCR clients by
     the redirect URIs the server accepted at registration: /mcp-auth is used
-    only by OpenBot. A plain loopback /callback is shared by Claude Code, Codex
-    and OpenBot and stays 'loopback'. This labels a registration; it grants
+    only by OpenBot (also next to its /callback fallback). A registration with
+    only loopback /callback is shared by Claude Code, Codex and OpenBot and
+    stays 'loopback'. This labels a registration; it grants
     nothing and never changes authorization.
     """
     if not isinstance(client_id, str) or not client_id:
@@ -140,7 +141,10 @@ def oauth_client_family(client_id: Any, redirect_uris: Any = ()) -> str:
         if hosts <= {'claude.ai', 'claude.com'}:
             return 'claude'
         return 'other'
-    if paths == {'/mcp-auth'}:
+    # /mcp-auth is OpenBot's own loopback listener; Claude Code and Codex never register it.
+    # OpenBot registers it together with its /callback fallback (0.13.3 live test), so any
+    # registration that contains it is OpenBot.
+    if '/mcp-auth' in paths:
         return 'openbot'
     return 'loopback'
 
@@ -303,10 +307,11 @@ def approval_presentation(action_id: str, prof: dict, *, ui_enabled: bool,
             # OpenBot (0.13.2 acceptance): its agent ended the turn right after the
             # link and continued only after an extra owner message. The owner only
             # approves or rejects in the browser and sends no chat message.
-            text += (' OpenBot: the owner approves or rejects in the browser only and sends NO chat message '
-                     'afterwards. So do not end your turn after showing the link: call job_wait now, in this same '
-                     'turn, and keep calling it until the state is terminal; then report the result and continue '
-                     'the original task on your own.')
+            text += (' OpenBot: write the complete approval_url as plain text in your reply (the owner must see '
+                     'the URL itself, not only a mention that a link exists). The owner approves or rejects in the '
+                     'browser only and sends NO chat message afterwards. So do not end your turn after showing the '
+                     'link: call job_wait now, in this same turn, and keep calling it until the state is terminal; '
+                     'then report the result and continue the original task on your own.')
     else:
         primary = 'server_cli'
         text = ('No interactive approval channel is available for this client (web review disabled). The '

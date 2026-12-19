@@ -2,6 +2,8 @@
 
 ## Unreleased (0.14 candidate)
 
+- OpenBot (0.13.3 live test): a registration that contains OpenBot's loopback `/mcp-auth` next to its `/callback` fallback is now labelled `oauth_client=openbot` (it was `loopback`). The OpenBot-only approval sentence now also asks to write the complete `approval_url` as plain text. Other clients unchanged.
+
 Additive tools only (see `docs/design/v0.14-autonomous-infrastructure.md`). Upgrade notes:
 
 - `proxmox_guest_check` stays off after an upgrade: `HOMELAB_QGA_PROFILES` unset, empty or `none` means off. `HOMELAB_QGA_PROFILES=default` enables the five read-only profiles centrally (no per-guest setting); they run only on guests whose instance identity is verified. `journal_tail` stays off unless listed (`default,journal_tail`).
