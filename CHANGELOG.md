@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased (0.14 candidate)
+## 0.14.0
 
+Autonomous Infrastructure & Secret Management. Ten additive tools; no existing tool name, schema, annotation, visibility, risk class or approval route changed. Every new capability that reads inside a guest or changes anything is off until the owner sets one central value. Design, review history and roadmap check: `docs/design/v0.14-autonomous-infrastructure.md`.
+
+- Guest agent reads without SSH: `proxmox_guest_info` (fixed info endpoints) and `proxmox_guest_check` (five read-only profiles plus a separate, redacted `journal_tail`), bound to a verified instance identity (host key the server already trusts, live session proof, SMBIOS UUID and VM generation ID; clone, restore and VMID reuse force re-verification).
+- Onboarding: `prepare_host_onboarding` (one card: pinned host key, restricted key line, registry row, SSH proof), `onboarded_hosts`, `onboarded_host_check` (follows an address change only with a verified identity), `prepare_host_offboarding`. Onboarded aliases work in the existing SSH read tools and as `network_diagnose` / `http_probe` / `tls_check` targets inside the unchanged administrator allowlist; never sudo or Docker.
+- Secret delivery: `secret_sink_link` / `secret_sink_status` (owner page, value on stdin only, atomic verified write to `/etc/credstore/<name>`), `prepare_secret_delivery` (card-bound Cloudflare Tunnel token, provider to host, no value in any result, log or audit).
+- Guest actions: `prepare_guest_service_action` (card-bound `systemctl restart` through the guest agent, never retried).
+- Discovery: Proxmox guests in the topology overlay carry `management` (`configured`, `onboarded`, `discovered`, `template`); `infra_inventory` summary counts them under `topology.discovery`. Discovered grants nothing.
+- Release automation from 0.13.3 (GitHub Release drafts) included.
 - OpenBot (0.13.3 live test): a registration that contains OpenBot's loopback `/mcp-auth` next to its `/callback` fallback is now labelled `oauth_client=openbot` (it was `loopback`). The OpenBot-only approval sentence now also asks to write the complete `approval_url` as plain text. Other clients unchanged.
 
 Additive tools only (see `docs/design/v0.14-autonomous-infrastructure.md`). Upgrade notes:
