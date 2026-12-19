@@ -65,8 +65,9 @@ TEXT_CHANGES_ALLOWED = {
 }
 
 
-# Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>" -> reason.
-# A new tool, prompt or resource without an entry fails, so nothing is added silently.
+# Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>",
+# "client_profile:<field>" -> reason. Anything added without an entry fails, so nothing is added silently.
+# Existing client_profile fields are still compared exactly.
 ADDITIONS_ALLOWED = {
     "tool:proxmox_guest_info": "v0.14 A1: read-only QEMU guest agent info on fixed GET endpoints (no exec/file-read)",
     "tool:proxmox_guest_check": "v0.14 A2: fixed read-only guest-agent profiles behind one central policy, default off",
@@ -78,6 +79,8 @@ ADDITIONS_ALLOWED = {
     "tool:prepare_host_offboarding": "v0.14 A3: card-bound revocation of an onboarded host",
     "tool:onboarded_hosts": "v0.14 A3: read-only registry listing",
     "tool:onboarded_host_check": "v0.14 A3: fixed read-only identity check (hostname, uptime) with the pinned key",
+    "client_profile:oauth_client": "0.13.3: OAuth registration label (openbot/chatgpt/claude/loopback/other/unknown); presentation only",
+    "client_profile:oauth_client_basis": "0.13.3: fixed basis 'oauth_registration' for oauth_client",
 }
 
 
@@ -284,8 +287,12 @@ def compare(golden, current):
                 for uri in sorted(set(c[field]) - set(g[field])):
                     if f"resource:{uri}" not in ADDITIONS_ALLOWED:
                         problems.append(f"{key}: {field} added without ADDITIONS_ALLOWED entry: {uri}")
-        if g["auth_check"]["client_profile"] != c["auth_check"]["client_profile"]:
+        gp, cp = g["auth_check"]["client_profile"], c["auth_check"]["client_profile"]
+        if not isinstance(cp, dict) or not isinstance(gp, dict) or {k: cp.get(k) for k in gp} != gp:
             problems.append(f"{key}: client profile changed")
+        for extra in sorted(set(cp) - set(gp)) if isinstance(cp, dict) and isinstance(gp, dict) else ():
+            if f"client_profile:{extra}" not in ADDITIONS_ALLOWED:
+                problems.append(f"{key}: client profile field added without ADDITIONS_ALLOWED entry: {extra}")
         if not _shape_contains(c["auth_check"]["shape"], g["auth_check"]["shape"]):
             problems.append(f"{key}: auth_check lost or retyped fields")
         gt, ct = g["auth_check"]["tool_catalog"], c["auth_check"]["tool_catalog"]
