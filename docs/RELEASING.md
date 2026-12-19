@@ -4,18 +4,22 @@
 
 The owner decides; automation does the mechanical steps. Nobody copies a digest or
 deletes a branch by hand. The release record is the verified image `vX.Y.Z` (its
-`org.opencontainers.image.revision` names the commit) plus the release manifest; the
-automation creates no git tags, so `v*` tag protection stays administrator-only and
-needs no bypass actor.
+`org.opencontainers.image.revision` names the commit) plus the release manifest. The
+GitHub Release and its tag `vX.Y.Z` are created by the workflow with `GITHUB_TOKEN` at
+the verified commit; existing `v*` tags stay immutable (ruleset: update, deletion and
+non-fast-forward restricted; immutable releases on). Two owner decision moments per
+release: the release pull request (step 2) and production (steps 7 and 7a, asked together;
+from v0.16 one deploy card that also covers the configuration merge). Settings and the reasons:
+[release-two-decisions.md](design/release-two-decisions.md).
 
 | Step | Who | What happens |
 | --- | --- | --- |
 | 1 | agent | Release pull request: `plugin.json` version bump, `CHANGELOG.md`, evidence (CI, privacy gate, contracts). |
 | 2 | **owner decision** | "Release vX.Y.Z" approved; the agent merges at the exact reviewed head (`sha` guard). |
 | 3 | automation | `CI` on `main` → `release.yml` `plan` reads the registry first: an existing image `vX.Y.Z` of this commit means already released; of another commit it refuses a version bump (never a quiet skip); an image without identity, a git tag and image that name different commits, or an unclear registry lookup (never counted as "absent") are refused; an existing release tag must carry a verified image of that commit. Then: version newer than every tag, tag and image free, commit equals `main`, the commit is the merge commit of a merged pull request into `main` (its number and reviewed head go into the summary and the release manifest), required checks `checks` and `scan` green on that exact commit (waits up to 10 minutes for them). Anything else: skip (no version bump) or refuse (drift, red or missing check, older version, no merged pull request). A tag run never publishes: it verifies the existing image of the tagged commit or is refused. |
-| 4 | **owner approval** (until the settings decision) | Protected `release` environment (existing reviewer rule). Proposed in [release-two-decisions.md](design/release-two-decisions.md): no reviewer, deployment branch `main` only. Publication approval then rests on the merge process (agent merges only after the owner's release decision, at the exact reviewed head) and the agent mandate, not on a GitHub gate; production still needs the card. |
-| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), release manifest as artifact and step summary. Then `github_release` (no environment, `contents: write` only) drafts the GitHub Release `vX.Y.Z` for the exact commit, with the CHANGELOG section and the image digest (`scripts/release_notes.py`). A draft creates no tag. |
-| 5a | **owner (one click)** | Publish the draft release in GitHub → Releases. GitHub creates the tag `vX.Y.Z` at the commit as the owner (administrator bypass of the tag ruleset) and marks it latest. That tag run (`push: tags`) finds the verified image of the same commit, verifies it and stops: no build, no second approval. |
+| 4 | automation | Environment `release`: deployment branch `main` only, no reviewer. Publication approval rests on the merge process (pull request required, green required checks, the plan's pull request and sha rules) and the agent mandate (an agent merges only after the owner's release decision, at the exact reviewed head), not on a GitHub gate. Production still needs the card (7a). Until the settings decision the existing reviewer rule applies here. |
+| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), release manifest as artifact and step summary. Then `github_release` (no environment, `contents: write` only) creates the GitHub Release and tag `vX.Y.Z` at the exact commit, with the CHANGELOG section and the image digest (`scripts/release_notes.py`). An existing tag must already name this commit; an existing published release is left alone. A tag created with `GITHUB_TOKEN` starts no workflow run. While the tag ruleset still restricts creation, the job falls back to a draft that the owner publishes. |
+| 5a | automation | Nothing to do for the owner. Only in the draft fallback: the owner publishes the draft in GitHub → Releases. |
 | 6 | agent | Reads the manifest, validates the private configuration with the exact image in a trusted environment (configuration repository's own CI, or `scripts/validate.sh <image@digest>` locally), takes and verifies the state backup (`app_backup`, `app_backup_verify`), records baseline and rollback digest, opens the configuration pull request with the digest bump. |
 | 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head. The application stays on manual deployments only, so merging changes nothing in production. |
 | 7a | agent → **owner approval card** | The agent prepares the existing card-bound redeploy of the server's own application (`coolify_app_configure`, `redeploy=true`, no environment change). The card binds application, server and configuration fingerprint; the owner approves it once through the approval link or widget (never in Coolify). The job queues the deployment (`redeploy_queued_self`: the server restarts itself). |
@@ -23,15 +27,27 @@ needs no bypass actor.
 | 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client). On a confirmed regression: revert the configuration merge on `main` (previous digest), then the same card-bound redeploy (7a) and the same verification (7b); restore the state backup only with its own card. Updates the release checkpoint. |
 | weekly | automation | `housekeeping.yml` lists `claude/ci-probe-*` branches that are provably redundant (`scripts/stale_probe_refs.py`) as a dry run; it deletes them only after the owner accepted a dry run once by setting the repository variable `HOUSEKEEPING_DELETE=true`. Actions runs are kept. Prefer draft pull requests over probe branches for CI. |
 
-**GitHub Releases.** The regular release history stays: every version gets a GitHub
-Release with tag, notes and the exact commit. Within the constraints (no PAT, no deploy
-key, no new credential, tag protection unchanged) the automation cannot create a `v*`
-tag, so it prepares a draft and the owner publishes it (step 5a). Alternatives, if the
-click is unwanted: (b) the owner creates the release from a terminal with the command
-below (same result); (c) a deploy key or GitHub App with bypass for tag creation would
-remove the click, at the cost of a new credential (rejected so far). A tag run plans with
-the registry state: same commit → verify only; image of another commit, an unclear lookup
-or no image at all → refused. A tag never publishes an image on its own.
+**GitHub Releases and tags.** Every version gets a GitHub Release with tag, notes and the
+exact commit, created by `github_release` with `GITHUB_TOKEN` (no PAT, deploy key or other
+credential). This needs the `release tags` ruleset without its `creation` rule; `update`,
+`deletion` and `non_fast_forward` stay, so nobody but an administrator moves or deletes a
+`v*` tag, and immutable releases fix a published release and its tag.
+
+A tag never builds, publishes or deploys:
+
+- `release.yml` has no tag trigger, and a tag created by `GITHUB_TOKEN` starts no run at all.
+- Older workflow versions (every `release.yml` since v0.13.0) do have a `v*.*.*` tag trigger,
+  and GitHub runs the workflow version of the tagged commit. In every one of those versions
+  the only job that can push an image (`image`, later `publish`) runs in the environment
+  `release`. With the environment's deployment policy limited to the branch `main` (no `v*`
+  tag policy), GitHub refuses that job for any tag before it starts.
+- Even an allowed job would not touch production: the deployment pins a digest in the private
+  configuration repository and deploys manually only, behind a card.
+
+If someone pushes a `v*` tag by hand anyway (a person or tool with write access can create
+one), the old tag runs fail at the environment and nothing is built. A tag squatted on the
+next version before its release makes `plan` refuse (`tag_exists_at_another_commit`) until
+an administrator removes it.
 
 Retrospective release (an image was published without a GitHub Release), from the
 owner's terminal with GitHub CLI, on the exact verified commit; nothing is rebuilt:
@@ -43,30 +59,19 @@ gh release create vX.Y.Z --repo <owner>/<repo> --target <commit> \
   --title "Homelab MCP vX.Y.Z" --notes-file notes.md --latest
 ```
 
-A tag run uses the workflow file of the tagged commit (GitHub runs the workflow version of the
-event's commit), not the one on `main`. For a release commit that already contains the
-`github_release` job, the tag run only verifies. For an older release commit (v0.13.3 and
-earlier) the old workflow plans `release` and its `publish` job waits for the `release`
-environment: reject that pending deployment (Actions → the run → Review deployments →
-Reject, or `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments`
-with `state=rejected`). Nothing is built or deployed either way: even an approval would only
-verify the existing image (`Existing release image` step), never rebuild or move it.
+**Settings this flow needs (owner decision, apply once).** Every other boundary stays
+(pull requests and required checks on `main`, administrator-only tag moves and deletions,
+manual deployments only in Coolify):
 
-**Settings this flow needs (owner decision, apply once).** Minimal; every existing
-boundary stays (owner reviewer on `release`, pull requests and required checks on
-`main`, administrator-only tag moves and deletions, manual deployments only in Coolify):
-
-1. Environment `release`: keep the owner as required reviewer; allow the branch `main`
-   next to the `v*` tag policy (`release.yml` runs from `main` after `CI`):
-   `gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch`
-2. Actions → General → Workflow permissions: "Read repository contents and packages
+1. Environment `release`: no required reviewer; deployment branches and tags limited to the
+   branch `main` (remove the `v*` tag policy).
+2. Ruleset `release tags`: remove only "Restrict creations"; keep "Restrict updates",
+   "Restrict deletions" and "Block force pushes"; bypass administrators unchanged.
+3. Settings → General → Releases: "Enable release immutability" on.
+4. Actions → General → Workflow permissions: "Read repository contents and packages
    permissions" as the default (every job asks for what it needs), and "Allow GitHub
    Actions to create and approve pull requests" off.
-3. Tags: nothing to change. The existing `release tags` ruleset (creation, update,
-   deletion, non-fast-forward; bypass administrators) stays as it is: the workflow never
-   writes refs (the GitHub Actions app is not offered as a bypass actor in this
-   repository's ruleset settings, so no bypass is possible or needed).
-4. Private configuration repository: an Actions budget for `validate.yml`, or keep the
+5. Private configuration repository: an Actions budget for `validate.yml`, or keep the
    agent-side validation in a trusted environment (step 6) as the release evidence.
 
 **Break-glass (when the MCP server itself is down or broken after a deployment).**
@@ -86,10 +91,10 @@ the same way, so `main` never names a digest that is not running unless a deploy
 is pending with the owner.
 
 No personal access token, no new credential: the workflow uses `GITHUB_TOKEN` with
-`contents: read` and `packages: write` in the protected publish job, and `contents: write`
-only in the separate `github_release` job after a verified publication (drafting a
-release; it cannot create or move `v*` tags, which the ruleset reserves for administrators,
-and `main` stays protected by its ruleset).
+`contents: read`, `checks: read` and `pull-requests: read` in `plan`, `contents: read` and
+`packages: write` in `publish` (environment `release`), and `contents: write` only in the
+separate `github_release` job after a verified publication. No job writes git refs
+directly; the tag comes only from the Releases API.
 
 ## Repository settings (apply once, as an administrator)
 
@@ -107,27 +112,29 @@ gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
 JSON
 ```
 
-Tag ruleset: only administrators create, move or delete `v*` tags.
+Tag ruleset: only administrators move or delete `v*` tags; creating one is allowed (the
+release workflow creates the tag with `GITHUB_TOKEN`).
 
 ```sh
 gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'JSON'
 {"name":"release tags","target":"tag","enforcement":"active",
  "conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},
- "rules":[{"type":"creation"},{"type":"update"},{"type":"deletion"}],
+ "rules":[{"type":"update"},{"type":"deletion"},{"type":"non_fast_forward"}],
  "bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}
 JSON
 ```
 
-Environment `release` with the owner as required reviewer and deployments limited to `main` and `v*` tags:
+Environment `release` without reviewer, deployments limited to the branch `main` (no tag
+policy: a tag-triggered job of an older workflow version is refused before it starts):
 
 ```sh
 gh api -X PUT repos/<owner>/<repo>/environments/release --input - <<'JSON'
-{"reviewers":[{"type":"User","id":<owner-user-id>}],"prevent_self_review":false,
- "deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+{"reviewers":[],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
-gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name='v*' -f type=tag
 gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name=main -f type=branch
 ```
+
+Release immutability: Settings → General → Releases → "Enable release immutability".
 
 Also enable secret scanning and push protection under Settings → Code security.
 

@@ -1,12 +1,14 @@
 # Release in two owner decisions
 
-Status (2026-12-19): **direction accepted in principle by the owner (A + B1 + immutable
-releases + P1), with conditions. Final approval of the exact settings and policy changes
-below is still open. Nothing applied.** v0.14 and v0.15 are released with the current
+Status (2026-12-19): **direction accepted in principle by the owner: A + B2 + immutable
+releases + P1 (B1 was tried first and is not possible, see below). Final approval of the
+exact settings and policy changes below is still open. Nothing applied; nothing is applied
+before v0.15 is completed.** v0.14 and v0.15 are released with the current
 procedure in [RELEASING.md](../RELEASING.md) and the interim P0 below.
 
-Owner conditions: full existing tag protection stays; no new credential; B1 must be
-proven with the existing GitHub identity first; image publication after an explicitly
+Owner conditions (first decision; the tag-protection condition is replaced by the B2
+conditions below): no new credential; B1 must be proven with the existing GitHub identity
+first; image publication after an explicitly
 approved release pull request keeps the sha guard, required checks, privacy, provenance
 and identity verification; a tag push never publishes an image on its own; removing the
 environment reviewer is stated explicitly as moving publication approval to the merge
@@ -19,7 +21,7 @@ enforced approval.
 | --- | --- | --- |
 | 1 | Release pull request decision (agent merges at the exact head) | **Decision 1** |
 | 2 | Approve the `release` environment | automatic (option A) |
-| 3 | Publish the draft GitHub Release | one non-blocking click (see B1 result) |
+| 3 | Publish the draft GitHub Release | automatic (B2) |
 | 4 | Configuration pull request decision (agent merges) | part of decision 2 (P1) |
 | 5 | Approve the redeploy card | **Decision 2** (one card, P1) |
 
@@ -40,24 +42,72 @@ configuration repository and the application deploys manually only.
 - GitHub immutable releases (generally available since 2025-10-28): once a release is
   published, its tag cannot be moved or deleted and its assets cannot change.
 
-## B1 result: not provable within the conditions
+## B1 result: not possible
 
 Tested 2026-12-19 with a temporary probe (tag name outside the release pattern); nothing
-was created:
+was created. Creating or publishing a release through the API is refused for cloud agent
+sessions, and pushing a `v*` tag from an agent session (administrator bypass under the
+owner's identity) is blocked by the agent's own safety controls as undermining oversight.
+B1 would have meant an agent using the owner's administrator bypass; it is dropped.
 
-- Creating or publishing a release through the API is refused for cloud agent sessions
-  ("Creating, editing, or deleting releases is not permitted for this session type").
-- Pushing a `v*` tag from an agent session (administrator bypass under the owner's
-  identity) is blocked by the agent's own safety controls as undermining oversight. That
-  is the right outcome: B1 would have meant an agent using the owner's administrator
-  bypass of the tag protection.
+## B2: the workflow creates the release and tag (owner decision 2026-12-19, in principle)
 
-Consequence: within "no new credential" and "full tag protection", the tag and the
-published GitHub Release stay **one owner click** (publish the draft that the workflow
-prepares). It is not on the path to production: the deployment never depends on the tag,
-so the click can wait until any convenient moment. B2 (drop the `creation` rule) and B3
-(new credential) are excluded by the conditions. Immutable releases are still
-recommended: they protect the record once the owner publishes.
+Owner's conditions for B2: remove only "Restrict creations" on `v*`; keep "Restrict
+updates", "Restrict deletions", "Block force pushes", the `main` protection, immutable
+releases, every release identity check and digest pinning, and human approval for
+production. New tags must never start an image build, publication or deployment, through
+the new workflow or any older workflow version.
+
+**Workflow (in the accompanying pull request).** `github_release` (needs a successful
+`publish`, no environment, `contents: write` only) creates the GitHub Release with
+`target_commitish` = the verified commit, which creates the tag. Guards: an existing tag
+must already name this commit (a release on an existing tag ignores `target_commitish`;
+annotated tags are peeled); an existing published release is left alone; an earlier draft
+is published; if the ruleset still refuses tag creation, a draft is created instead and
+the owner publishes it. The `push: tags` trigger is removed: `release.yml` starts only
+from `CI` on `main`.
+
+**Exact permissions.**
+
+| Job | Permissions | Why |
+| --- | --- | --- |
+| `plan` | `contents: read`, `checks: read`, `pull-requests: read` | read tags, check runs, the merged pull request |
+| `publish` (environment `release`) | `contents: read`, `packages: write` | push and verify the image |
+| `github_release` | `contents: write` | create the release and its tag (Releases API); nothing else |
+
+No `actions`, `deployments`, `workflows` or `id-token` permission; no job writes git refs
+directly. Tested by unit tests on the workflow text and by running the real step script
+against a stub `gh` (create, fallback to draft, tag at another commit, annotated tag,
+existing release, earlier draft). Not testable before the ruleset change: that
+`GITHUB_TOKEN` then actually creates the tag. The first release after the change is that
+test; if it is refused, the fallback leaves a draft and nothing else changes.
+
+**Can a new tag start a build, publication or deployment?** Checked for every version of
+every workflow file in the repository history (all branches):
+
+- Only `release.yml` has a tag trigger (`v*.*.*`), in every version from v0.13.0 to now.
+  GitHub runs the workflow version of the tagged commit, so old versions matter.
+- In every version, the only job that can push an image (`image` in the first versions,
+  later `publish`) runs in the environment `release`. The only other jobs with write access
+  are `github_release` (needs a successful `publish`) and `housekeeping` probes (branch
+  cleanup, no tag trigger).
+- A tag created by `GITHUB_TOKEN` starts no workflow run at all (GitHub rule against
+  recursive runs). A tag pushed by a person or tool with write access does start the old
+  tag-triggered versions. Their image job is then stopped by the environment: with option A
+  the reviewer is gone, so the environment's deployment policy must allow **only the branch
+  `main`** and no `v*` tag pattern. GitHub then refuses the job for any tag before it
+  starts. This setting is required for B2 together with A; without it an old workflow
+  version could build an image from a hand-pushed tag.
+- Production is never reached by a tag: the deployment pins a digest in the private
+  configuration repository and deploys manually only, behind a card.
+
+**Consequences.** Anyone with write access to the repository (the owner, tools acting as
+the owner, the Claude GitHub App, workflows with `contents: write`) can create a new `v*`
+tag; nobody but an administrator can move or delete one. A tag squatted on the next version
+blocks that release (`plan` refuses `tag_exists_at_another_commit`) until an administrator
+removes it; it can never publish. Agent policy: agents never create tags; the workflow does.
+With immutable releases a published version can never be redone under the same number; a
+mistake means a new patch version.
 
 ## Decision 1: release (option A)
 
@@ -67,11 +117,12 @@ Prepared in the pull request that accompanies this document (no setting changes)
   into `main` (`commits/{sha}/pulls`; reason `not_a_merged_pull_request` otherwise). The
   pull request number and its reviewed head go into the run summary and the release
   manifest (`pull_request`, `reviewed_head`). The plan job gains `pull-requests: read`.
-- A tag run never publishes: with no release image of the tagged commit it is refused
-  (`tag_without_release_image`), with an unclear lookup too (`registry_uncertain`).
+- No tag trigger in `release.yml` (see B2). `release_plan.py` also refuses a tag event
+  without a release image of the tagged commit (`tag_without_release_image`) or with an
+  unclear lookup (`registry_uncertain`), as a second line of defence.
 - Unchanged: required checks on the exact commit, version and registry rules, refusal on
   drift, privacy check, multi-arch build with provenance, `verify_release_image.py`,
-  manifest, no rebuild or move of an existing image, draft GitHub Release.
+  manifest, no rebuild or move of an existing image.
 
 This code is safe with or without the environment reviewer; with the reviewer still in
 place the flow only becomes stricter.
@@ -153,25 +204,31 @@ production by accident.
 
 ## Exact changes for final approval
 
-Repository `technoluc/homelab-mcp`, after v0.15 is released and no release run is open:
+Apply only after v0.15 is completed and no release run is open, all in one go, then prove
+the flow on the next patch release before calling it accepted.
 
-1. Merge the release-process pull request (plan rules above).
-2. Environment `release`: remove the required reviewer; keep deployment branch policy
-   `main`; remove the `v*` tag policy (tag runs never reach `publish`). Optional: wait
-   timer (for example 10 minutes) as a cancel window.
-3. Settings → General → Releases: enable immutable releases.
-4. Unchanged: `main` ruleset, `release tags` ruleset, Actions workflow permissions,
-   Coolify manual deployments only, no new credential.
+Repository `technoluc/homelab-mcp`:
+
+1. Merge the release-process pull request (plan rules, no tag trigger, `github_release`
+   creates release and tag).
+2. Environment `release` (Settings → Environments → release): remove the required
+   reviewer; under "Deployment branches and tags" keep only the branch rule `main` and
+   delete the tag rule `v*`. Optional: a wait timer (for example 10 minutes) as a cancel
+   window.
+3. Ruleset `release tags` (Settings → Rules → Rulesets → release tags): untick only
+   "Restrict creations". "Restrict updates", "Restrict deletions", "Block force pushes",
+   target `refs/tags/v*` and bypass "Repository admin" stay.
+4. Settings → General → Releases: "Enable release immutability" on.
+5. Unchanged: `main` ruleset, Actions workflow permissions (default read, no pull request
+   approval by Actions), Coolify manual deployments only, no new credential.
 
 Policy (Agent Operating Guide, owner decision):
 
-5. Image publication approval = the owner's explicit decision on the exact release pull
-   request; the agent merges only at that head. No separate environment approval.
-6. The published GitHub Release (tag) stays one owner click, not on the production path.
-7. From v0.16: the agent may merge the validated configuration pull request only as
+6. Image publication approval = the owner's explicit decision on the exact release pull
+   request; the agent merges only at that head. No separate environment approval: from then
+   on, publication approval rests on the merge process and the agent mandate.
+7. Agents never create, move or delete `v*` tags or GitHub Releases; the workflow does.
+8. From v0.16: the agent may merge the validated configuration pull request only as
    preparation for one `release_deploy` card, and revert it under the revert-safety rules
    when the card is rejected, expires or the deployment fails before going live.
-   Production changes only on the owner's card approval.
-
-Order: apply 1–3 together between two releases; prove the flow on the next patch release
-before calling it accepted.
+   Production changes only on the owner's card approval. Until then P0.

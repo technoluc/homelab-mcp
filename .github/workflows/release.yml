@@ -1,14 +1,13 @@
 # Release pipeline (E6a). A release is requested by merging a version bump (plugin.json)
 # to main through a pull request; nobody pushes a tag by hand. After CI passes on main,
 # `plan` decides with exact SHA, check, tag, registry and pull request rules
-# (scripts/release_plan.py): only the merge commit of a merged pull request is published,
-# and a tag run never publishes (it verifies an existing image or refuses). `publish` runs
-# in the "release" environment (deployment branch main; any reviewer rule configured there
-# applies), builds the image and verifies the published digest against the commit. The verified image
-# vX.Y.Z and the release manifest are the release record; the automation creates no git
-# tag (v* tag creation stays administrator-only, no extra credential). `github_release`
-# then drafts the GitHub Release for the exact commit; publishing that draft (owner) creates
-# the tag, and that tag run only verifies the existing image: no build, no second approval.
+# (scripts/release_plan.py): only the merge commit of a merged pull request is published.
+# There is no tag trigger: a tag never builds, publishes or deploys. `publish` runs in the
+# "release" environment (deployment branch main only; any reviewer rule configured there
+# applies), builds the image and verifies the published digest against the commit. The
+# verified image vX.Y.Z and the release manifest are the release record. `github_release`
+# then creates the GitHub Release and tag vX.Y.Z at the exact commit with GITHUB_TOKEN, or
+# a draft for the owner while the tag ruleset still restricts creation.
 # The deployment pins the resulting digest in the private configuration repository.
 name: release
 on:
@@ -16,8 +15,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  push:
-    tags: ['v*.*.*']
 permissions:
   contents: read
 # bash -eo pipefail for every step: a failing command in a pipeline (e.g. `| tee`) fails the step.
@@ -29,7 +26,7 @@ jobs:
     concurrency:
       group: release-plan-${{ github.event.workflow_run.head_sha || github.sha }}
       cancel-in-progress: false
-    if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -217,7 +214,7 @@ jobs:
                             "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
                             "platforms": v["platforms"], "verification": "passed",
                             "pull_request": int(os.environ["PULL"]), "reviewed_head": os.environ["PULL_HEAD"],
-                            "git_tag": "created by the owner when publishing the draft GitHub Release (v* tag creation stays administrator-only); the image tag and this manifest are the release record",
+                            "git_tag": "created at this commit with the GitHub Release by the github_release job (or by the owner publishing its draft fallback); the image tag and this manifest are the release record",
                             "run": os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]},
                            indent=2, sort_keys=True))
           EOF
@@ -230,15 +227,17 @@ jobs:
           path: release-manifest.json
           if-no-files-found: error
 
-  # GitHub Release history next to the image: a DRAFT release with notes for the exact, verified
-  # commit. GITHUB_TOKEN cannot create v* tags (tag creation stays administrator-only), and a draft
-  # creates no tag. The owner publishes the draft (one click); GitHub then creates the tag at the
-  # commit as the owner, and that tag run only verifies the existing image (no build, no approval).
+  # GitHub Release and tag vX.Y.Z for the exact, verified commit, created with GITHUB_TOKEN
+  # (contents: write only, no environment, no new credential). This needs the tag ruleset without
+  # its "creation" rule; updates, deletions and force pushes of v* tags stay restricted, and
+  # immutable releases keep a published release and its tag fixed. A tag created by GITHUB_TOKEN
+  # starts no workflow run, and this workflow has no tag trigger: a tag never builds or publishes.
+  # If the ruleset still refuses tag creation, the job falls back to a draft (owner publishes it).
   github_release:
     needs: [plan, publish]
     if: needs.plan.outputs.action == 'release' && needs.publish.result == 'success'
     runs-on: ubuntu-24.04
-    # One draft per tag, also when two runs race; a failure here never touches the published
+    # One release per tag, also when two runs race; a failure here never touches the published
     # image or the deployment and can be re-run alone ("Re-run failed jobs").
     concurrency:
       group: release-draft-${{ needs.plan.outputs.tag }}
@@ -250,7 +249,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - name: Draft GitHub Release
+      - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
@@ -260,17 +259,48 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
         run: |
           set -eu
-          if gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' | grep -qxF "$TAG"; then
-            echo "A GitHub Release for $TAG already exists; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          # An existing tag must name exactly this commit (a release on a tag ignores target_commitish).
+          ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq ".[] | select(.ref == \"refs/tags/${TAG}\") | .object.sha + \" \" + .object.type")
+          if [ -n "$ref" ]; then
+            set -- $ref
+            commit=$1
+            if [ "$2" = tag ]; then commit=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/$1" --jq .object.sha); fi
+            if [ "$commit" != "$SHA" ]; then
+              echo "Tag $TAG exists at $commit, not at the release commit $SHA: no release created." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
+          existing=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | (.id|tostring) + \" \" + (.draft|tostring)")
+          if [ -n "$existing" ]; then
+            set -- $existing
+            if [ "$2" = false ]; then
+              echo "The GitHub Release for $TAG already exists; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # An earlier draft (fallback or older run): publish it, which creates the tag.
+            if url=$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$1" -F draft=false -f make_latest=true --jq .html_url); then
+              echo "Published the draft GitHub Release for $TAG at $SHA: $url" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Publishing the draft for $TAG was refused (tag ruleset): the owner publishes it." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           python3 scripts/release_notes.py --version "$VERSION" --commit "$SHA" --digest "$DIGEST" --image "$IMAGE" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$RUNNER_TEMP/notes.md"
-          python3 - "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/release.json" <<'EOF'
+          release_json() {
+            python3 - "$RUNNER_TEMP/notes.md" "$1" <<'EOF'
           import json, os, sys
           print(json.dumps({"tag_name": os.environ["TAG"], "target_commitish": os.environ["SHA"],
                             "name": "Homelab MCP " + os.environ["TAG"], "body": open(sys.argv[1]).read(),
-                            "draft": True, "prerelease": False, "make_latest": "true"}))
+                            "draft": sys.argv[2] == "draft", "prerelease": False, "make_latest": "true"}))
           EOF
+          }
+          release_json final > "$RUNNER_TEMP/release.json"
+          if url=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url); then
+            echo "GitHub Release and tag $TAG created at $SHA: $url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Tag creation refused (ruleset still restricts creation): fall back to a draft, which creates no tag.
+          release_json draft > "$RUNNER_TEMP/release.json"
           url=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url)
-          echo "Draft GitHub Release for $TAG at $SHA: $url (publish it to create the tag; that run only verifies)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Tag creation refused: draft GitHub Release for $TAG at $SHA: $url (owner publishes it)." >> "$GITHUB_STEP_SUMMARY"

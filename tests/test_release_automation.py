@@ -339,7 +339,7 @@ class ProbeHousekeepingTests(unittest.TestCase):
 
 
 class WorkflowHardeningTests(unittest.TestCase):
-    def test_draft_release_job_is_separate_least_privilege_and_creates_no_tag(self):
+    def test_release_job_is_separate_least_privilege_and_never_pushes_refs(self):
         t = (self.ROOT / ".github/workflows/release.yml").read_text()
         job = t[t.index("  github_release:"):]
         self.assertIn("needs: [plan, publish]", job)
@@ -347,17 +347,18 @@ class WorkflowHardeningTests(unittest.TestCase):
         self.assertIn("contents: write", job)
         self.assertNotIn("environment:", job)  # no second approval
         self.assertNotIn("packages:", job)
-        self.assertIn('"draft": True', job)
+        self.assertIn('"draft": sys.argv[2] == "draft"', job)  # draft only as fallback
+        self.assertIn('"target_commitish": os.environ["SHA"]', job)
+        self.assertIn("not at the release commit", job)  # existing tag must name this commit
         self.assertIn("group: release-draft-${{ needs.plan.outputs.tag }}", job)
         self.assertIn("already exists; nothing to do", job)  # idempotent re-run
-        self.assertNotIn("git/refs", t)
+        self.assertNotIn("git/refs", t)  # tags only through the Releases API, never written as refs
         import re
         self.assertIsNone(re.search(r"^\s*git (push|tag)\b", t, re.M))
         # The protected publish job keeps read-only contents.
-        pub = t[t.index("  publish:"):t.index("  github_release:")]
+        pub = t[t.index("  publish:"):t.index("  # GitHub Release and tag")]
         self.assertIn("contents: read", pub)
         self.assertNotIn("contents: write", pub)
-        # The plan reads the image for tag runs too, so an owner tag never asks for a second approval.
         self.assertIn('if [ -n "$version" ]; then', t)
 
     """Review C1/M1/M3/M4/L1: properties of the workflow files themselves."""
