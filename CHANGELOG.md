@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.4
+
+- Guest identity on Tailscale SSH hosts (live acceptance of 0.15.3): the configured host still stayed `verification_pending` although its journal shows the session ran. The single process read could come before the session's own process existed (the SSH handshake to the tailnet outlasted the 1-second settle time). The process listing is now read again every 0.5 s, at most 12 times, until it shows a non-launcher process with this nonce or the session ends; the proof is unchanged (exactly one match with the reported PID, at most four matches, boot_id refutes).
+- A `verification_pending` identity result now carries `proof`: whether the host session ran, boot match, number of process reads and nonce matches, PID match and socket match. Counts and booleans only; never the nonce, addresses or process lines.
+
 ## 0.15.3
 
 - Guest identity on Tailscale SSH hosts (live acceptance of 0.15.2): `tailscaled be-child ssh ... --cmd=<whole command>` launches the session, so the launcher carries the nonce too, under another PID. 0.15.2 demanded exactly one matching process and therefore never proved a Tailscale SSH host. The proof now needs exactly one matching process with the PID the trusted host reported, among at most four matches. A foreign guest still cannot know the nonce.
