@@ -122,3 +122,21 @@ class DiagnosticTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class EmptyEnvironmentPolicyTests(unittest.TestCase):
+    """Live finding (2026-12-19): an empty platform variable emptied the IP allowlist."""
+    def test_empty_or_blank_value_falls_back_to_the_configuration(self):
+        import diagnostics as dg
+        with patch.dict(dg.os.environ, {}, clear=True):
+            expected = dg.policy()
+        for value in ("", "  ", " , "):
+            with self.subTest(value=value), patch.dict(dg.os.environ, {"DIAGNOSTIC_CIDRS": value, "DIAGNOSTIC_DNS_SUFFIXES": value}, clear=True):
+                self.assertEqual(dg.policy(), expected if value.strip() in ("",) else ([], []))
+
+    def test_none_is_an_explicit_empty_list_and_values_still_override(self):
+        import diagnostics as dg
+        with patch.dict(dg.os.environ, {"DIAGNOSTIC_CIDRS": "none", "DIAGNOSTIC_DNS_SUFFIXES": "NONE"}, clear=True):
+            self.assertEqual(dg.policy(), ([], []))
+        with patch.dict(dg.os.environ, {"DIAGNOSTIC_CIDRS": "198.51.100.0/24", "DIAGNOSTIC_DNS_SUFFIXES": "example.test"}, clear=True):
+            self.assertEqual(dg.policy(), (["198.51.100.0/24"], ["example.test"]))

@@ -374,7 +374,8 @@ class ConcurrencyTests(Base):
         job = self.run_card(r2)
         self.assertEqual([(x['state'], x['tag']) for x in ob.registered()], [('verified', new[0]['tag'])])
         self.assertEqual([k for k in self.keys() if 'homelab-mcp-onboard' in k], new_line)  # never orphaned
-        self.assertIn(job['result']['outcome'], ('revoked', 'revoke_incomplete'))
+        self.assertIn(job['result']['outcome'], ('stale_no_op', 'stale_old_line_removed', 'revoke_incomplete'))
+        self.assertNotEqual(job['result']['outcome'], 'revoked')  # live acceptance: a no-op must not say 'revoked'
 
     def test_revoke_while_guest_is_busy_keeps_the_row(self):
         self.use(self.guest())

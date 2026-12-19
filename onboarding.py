@@ -587,6 +587,15 @@ def _execute_revoke(plan, result):
                                       input_data=plan['tag'] + '\n', claim=claim)
             word = (out.strip().splitlines() or [''])[-1]
             removed = 'removed' if code == 0 and word in ('REMOVED', 'ABSENT') else 'unconfirmed'
+            if removed == 'removed' and not row:
+                # Stale card: its registration is gone (revoked or replaced meanwhile). Say what really
+                # happened; the current registration and its key line were never touched.
+                _sync_known_hosts()
+                if word == 'ABSENT':
+                    return result(0, 'Verouderde kaart: er was niets meer in te trekken. De huidige registratie is niet aangeraakt.',
+                                  'stale_no_op')
+                return result(0, 'Verouderde kaart: alleen de oude sleutelregel van deze kaart is verwijderd. De huidige registratie '
+                                 'is niet aangeraakt.', 'stale_old_line_removed')
     except ValueError as e:
         if str(e) == 'busy':
             # Another guest-agent command holds the guest: the key removal did not start. The row stays
@@ -688,7 +697,8 @@ def listing():
     for r in registered():
         state = effective_state(r)
         row = {**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created')},
-               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'usable': state == 'verified'}
+               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'server_sudo': 'none',
+               'usable': state == 'verified'}
         if state in ('unverified', 'revoking'):
             row['next'] = 'prepare_host_offboarding'
         hosts.append(row)

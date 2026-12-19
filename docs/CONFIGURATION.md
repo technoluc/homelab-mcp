@@ -17,7 +17,9 @@ Exactly one source is used, never merged:
 3. Nothing: an empty configuration, every integration disabled.
 
 `DIAGNOSTIC_CIDRS` / `DIAGNOSTIC_DNS_SUFFIXES` in the environment still
-override the `diagnostics` defaults (validated the same way). Integration
+override the `diagnostics` defaults (validated the same way). An empty or blank
+value counts as not set (0.16.0; before, it emptied the list); `none` sets an
+explicitly empty list. Integration
 switches and secrets (`PVE_CLUSTER_*`, `ARCANE_INVENTORY_*`, `COOLIFY_API_*`,
 `OIDC_*`, `SUDO_PASSWORD_*`) remain environment variables in v1.
 

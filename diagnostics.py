@@ -229,9 +229,17 @@ def docker_exec_diagnostic(host, container, check):
             "exit_code":r["exit_code"],"elevated":r["elevated"],"output":r["output"][:4000],
             "truncated":bool(r.get("truncated") or len(r["output"])>4000)}
 
+def _env_list(name, default):
+    """An environment value overrides the configuration file. Empty or blank counts as not set (a deployment
+    platform passes empty variables through; 0.13.0-0.15.0 read that as an empty allowlist); 'none' means
+    an explicitly empty list."""
+    value = os.getenv(name, "").strip()
+    if not value: value = default
+    return [] if value.lower() == "none" else [s.strip() for s in value.split(",") if s.strip()]
+
 def policy():
-    cidrs = [str(ipaddress.ip_network(s.strip(),strict=True)) for s in os.getenv("DIAGNOSTIC_CIDRS",DEFAULT_CIDRS).split(",") if s.strip()]
-    suffixes = [s.strip().lower().rstrip(".") for s in os.getenv("DIAGNOSTIC_DNS_SUFFIXES",DEFAULT_SUFFIXES).split(",") if s.strip()]
+    cidrs = [str(ipaddress.ip_network(s,strict=True)) for s in _env_list("DIAGNOSTIC_CIDRS",DEFAULT_CIDRS)]
+    suffixes = [s.lower().rstrip(".") for s in _env_list("DIAGNOSTIC_DNS_SUFFIXES",DEFAULT_SUFFIXES)]
     if len(cidrs)>32 or len(suffixes)>16 or any(not DNS.fullmatch(s) or "." not in s for s in suffixes):
         raise ValueError("Invalid administrator diagnostic target policy")
     return cidrs, suffixes

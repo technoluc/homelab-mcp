@@ -287,6 +287,28 @@ class ReviewFixTests(unittest.TestCase):
         self.assertNotIn("0123456789abcdef01234567", out)
         self.assertIn("db.example.com", out)
 
+    def test_journal_redaction_v016_flags_provider_keys_key_blocks_and_server_secrets(self):
+        # v0.16: journal_tail becomes a card-free profile; redaction must hold for these forms too.
+        # Synthetic values are assembled at runtime so secret scanners do not flag the test itself.
+        AWS, GHP, SK, XOX = "AKIA" + "ABCDEFGHIJKLMNOP", "ghp" + "_abcdefghijklmnopqrstu", "sk" + "-abcdefghijklmnopqrstu", "xoxb" + "-1234567890-abcdef"
+        BEGIN, END = "-----BEGIN " + "OPENSSH PRIVATE KEY-----", "-----END " + "OPENSSH PRIVATE KEY-----"
+        lines = ["app --password s3cr3t-synthetic --user x", "api --api-key=s3cr3t-synthetic", "id " + AWS + " used",
+                 "github " + GHP, "openai " + SK, "slack " + XOX,
+                 BEGIN, "b3BlbnNzaC1rZXktdjEAAAAA", "short", END,
+                 "after the key", "leaked owner-only-value-synthetic here"]
+        with patch.dict(p.os.environ, {"SUDO_PASSWORD_DEFAULT": "owner-only-value-synthetic"}):
+            out = "\n".join(g._redact_lines(lines))
+        for secret in ("s3cr3t-synthetic", AWS, GHP, SK,
+                       XOX, "b3BlbnNzaC1rZXktdjEAAAAA", "short", "owner-only-value-synthetic"):
+            self.assertNotIn(secret, out)
+        self.assertIn("after the key", out)
+        self.assertEqual(out.count("[REDACTED PRIVATE KEY]"), 4)
+
+    def test_journal_lines_are_redacted_before_truncation(self):
+        guest = Guest(out="x" * 500 + " pass" + "word=" + "s3cr3t-synthetic-tail\n")
+        r = check(guest, "journal_tail", policy="journal_tail", unit="app.service", lines=5)
+        self.assertNotIn("s3cr3t", json.dumps(r))
+
     def test_pvesh_runner_only_accepts_builder_argv(self):
         c = {"node": "node-a", "nodes": ["node-a"]}
         with patch("core.run", side_effect=AssertionError("must not run")):
