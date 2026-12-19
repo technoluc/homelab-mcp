@@ -61,6 +61,23 @@ class ReleasePlanTests(unittest.TestCase):
         # The same commit: already released; the workflow then verifies the existing image's identity.
         self.assertEqual(plan(tags={"v0.13.2": A, "v0.13.1": B})["reason"], "already_released")
 
+    def test_the_release_image_is_the_release_record(self):
+        # The automation creates no git tags: a verified image vX.Y.Z of this commit means released.
+        self.assertEqual(plan(image={"state": "present", "revision": A})["reason"], "already_released")
+        # A bump commit whose version already has an image of another commit: refused, never a quiet skip.
+        self.assertEqual(plan(image={"state": "present", "revision": C})["reason"], "tag_exists_at_another_commit")
+        # A later ordinary commit with the released version: quiet skip.
+        self.assertEqual(plan(image={"state": "present", "revision": C}, bumped=False)["reason"], "no_version_bump")
+        self.assertEqual(plan(image={"state": "absent", "revision": None})["action"], "release")
+        for image, reason in (({"state": "uncertain", "revision": None}, "registry_uncertain"),
+                              ({"state": "present", "revision": None}, "release_image_without_identity"),
+                              ({"state": "present", "revision": "x"}, "release_image_without_identity")):
+            with self.subTest(image=image):
+                self.assertEqual(plan(image=image), {"action": "refuse", "reason": reason, "tag": "v0.13.2"})
+        # A git tag and an image naming different commits never pass.
+        self.assertEqual(plan(tags={"v0.13.2": A, "v0.13.1": B}, image={"state": "present", "revision": C})["reason"],
+                         "tag_and_image_disagree")
+
     def test_only_the_version_bump_commit_is_released(self):
         # A later commit on main that still carries the unreleased version is refused (review M4).
         self.assertEqual(plan(bumped=False), {"action": "refuse", "reason": "not_the_version_bump_commit", "tag": "v0.13.2"})
@@ -105,6 +122,14 @@ class RegistryStateTests(unittest.TestCase):
         for stdout in ("", "{}", '{"digest": "latest"}', "not json"):
             with self.subTest(stdout=stdout):
                 self.assertEqual(rs.classify(0, stdout, "")[0], "uncertain")
+
+    def test_revision_must_be_identical_on_every_platform(self):
+        def img(rev):
+            return {"config": {"Labels": {"org.opencontainers.image.revision": rev}}}
+        self.assertEqual(rs.revision_of({"linux/amd64": img(A), "linux/arm64": img(A)}), A)
+        self.assertIsNone(rs.revision_of({"linux/amd64": img(A), "linux/arm64": img(B)}))
+        self.assertIsNone(rs.revision_of({"linux/amd64": img("short")}))
+        self.assertIsNone(rs.revision_of({}))
 
     def test_refuses_odd_references(self):
         self.assertEqual(rs.main(["ghcr.io/o/x:v1;rm -rf /"]), 2)
@@ -260,7 +285,7 @@ class WorkflowHardeningTests(unittest.TestCase):
     def test_annotated_tags_are_peeled(self):
         t = self.text("release.yml")
         self.assertNotIn("| head -1", t)
-        self.assertEqual(t.count('git ls-remote origin "refs/tags/${TAG}^{}"'), 2)
+        self.assertEqual(t.count('git ls-remote origin "refs/tags/${TAG}^{}"'), 1)
 
     def test_plan_is_per_commit_and_publish_is_serialised(self):
         t = self.text("release.yml")

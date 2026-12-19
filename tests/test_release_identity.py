@@ -33,7 +33,7 @@ class ReleaseIdentityWiringTests(unittest.TestCase):
         self.assertIn("ref: ${{ needs.plan.outputs.sha }}", publish)
         self.assertIn("HOMELAB_SOFTWARE_COMMIT=${{ needs.plan.outputs.sha }}", publish)
         self.assertIn('verify_release_image.py --sha "$SHA"', publish)
-        self.assertIn('-f sha="$SHA"', publish)
+        self.assertNotIn("git/refs", publish)  # the automation creates no git tags (tag creation stays admin-only)
         self.assertIn("SHA: ${{ needs.plan.outputs.sha }}", publish)
         self.assertRegex(self.release, r"tags: \['v\*\.\*\.\*'\]")  # manual tag fallback kept
 
@@ -49,8 +49,7 @@ class ReleaseIdentityWiringTests(unittest.TestCase):
         self.assertIn("environment:\n      name: release\n", publish)
         self.assertNotIn("write", plan)
         self.assertIn("contents: read\n", self.release[:self.release.index("jobs:")])
-        # The tag is created only after verification, never moved.
-        self.assertLess(publish.index("Verify the published image"), publish.index("Create the version tag"))
+        self.assertIn("contents: read\n      packages: write", publish)  # least privilege: no contents write
         self.assertNotIn("--force", publish)
 
 

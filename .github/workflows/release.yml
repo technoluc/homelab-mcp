@@ -1,10 +1,11 @@
 # Release pipeline (E6a). A release is requested by merging a version bump (plugin.json)
 # to main; nobody pushes a tag by hand. After CI passes on main, `plan` decides with exact
-# SHA, check and tag rules (scripts/release_plan.py). `publish` waits for an approval in
-# the protected "release" environment (required reviewer: the owner), builds the image,
-# verifies the published digest against the commit, then creates the tag itself.
-# Tags pushed by GITHUB_TOKEN start no workflow, so there is no second run.
-# A manually pushed v*.*.* tag still works and goes through the same checks.
+# SHA, check, tag and registry rules (scripts/release_plan.py). `publish` waits for an
+# approval in the protected "release" environment (required reviewer: the owner), builds
+# the image and verifies the published digest against the commit. The verified image
+# vX.Y.Z and the release manifest are the release record; the automation creates no git
+# tag (v* tag creation stays administrator-only, no extra credential). An administrator
+# may still push a v*.*.* tag: that run verifies the existing image and never rebuilds it.
 # The deployment pins the resulting digest in the private configuration repository.
 name: release
 on:
@@ -49,6 +50,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           EVENT: ${{ github.event_name }}
           TAG_REF: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
         run: |
           set -eu
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
@@ -61,6 +63,15 @@ jobs:
             sleep 20
           done
           if [ "$EVENT" = push ]; then extra="--tag-ref $TAG_REF"; else extra=""; fi
+          # The release record is the verified image vX.Y.Z (the automation creates no git tags).
+          version=$(git show "$SHA:plugin.json" | python3 -c 'import json,re,sys; v=json.load(sys.stdin).get("version",""); print(v if isinstance(v,str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",v) else "")')
+          if [ "$EVENT" = workflow_run ] && [ -n "$version" ]; then
+            out=$(python3 scripts/registry_state.py "$IMAGE:v$version")
+            state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
+            revision=$(printf '%s\n' "$out" | sed -n 's/^revision=//p')
+            extra="--image-state $state"
+            if [ -n "$revision" ]; then extra="$extra --image-revision $revision"; fi
+          fi
           python3 scripts/release_plan.py --sha "$SHA" --event "$EVENT" $extra --checks "$RUNNER_TEMP/checks.json" | tee -a "$GITHUB_OUTPUT"
       - name: An existing release tag must carry its verified release image
         if: steps.plan.outputs.action == 'skip' && steps.plan.outputs.reason == 'already_released'
@@ -102,7 +113,7 @@ jobs:
       name: release
       url: ${{ github.server_url }}/${{ github.repository }}/commit/${{ needs.plan.outputs.sha }}
     permissions:
-      contents: write
+      contents: read
       packages: write
     env:
       SHA: ${{ needs.plan.outputs.sha }}
@@ -172,19 +183,6 @@ jobs:
           tag_digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')
           python3 scripts/verify_release_image.py --sha "$SHA" --digest "$DIGEST" --tag-digest "$tag_digest" \
             --index "$RUNNER_TEMP/index.json" --images "$RUNNER_TEMP/images.json" | tee "$RUNNER_TEMP/verification.json"
-      - name: Create the version tag (only after a verified publication)
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          existing=$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')
-          [ -n "$existing" ] || existing=$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')
-          if [ -z "$existing" ]; then
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$SHA" >/dev/null
-          elif [ "$existing" != "$SHA" ]; then
-            echo "tag $TAG appeared at another commit"; exit 1
-          fi
       - name: Release manifest
         env:
           DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
@@ -199,6 +197,7 @@ jobs:
           print(json.dumps({"version": os.environ["VERSION"], "tag": os.environ["TAG"], "commit": os.environ["SHA"],
                             "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
                             "platforms": v["platforms"], "verification": "passed",
+                            "git_tag": "not created by the automation (v* tag creation stays administrator-only); the image tag and this manifest are the release record",
                             "run": os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]},
                            indent=2, sort_keys=True))
           EOF

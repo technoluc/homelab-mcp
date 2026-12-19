@@ -26,9 +26,12 @@ def parse_version(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True, bumped=True):
+def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True, bumped=True, image=None):
     """Pure decision. tags: {"vX.Y.Z": commit sha}; checks: {name: [conclusions...]};
-    bumped: this commit changed the plugin.json version against its first parent.
+    bumped: this commit changed the plugin.json version against its first parent;
+    image: registry record of the release image vX.Y.Z, {"state": present|absent|uncertain,
+    "revision": commit or None}. The automation publishes images but creates no git tags (tag
+    creation stays administrator-only), so a verified release image also counts as "released".
     Returns {"action": "release"|"skip"|"refuse", "reason": str, "tag": str}."""
     def out(action, reason):
         return {"action": action, "reason": reason, "tag": tag}
@@ -47,6 +50,16 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
         if tags.get(tag) != sha:
             return out("refuse", "tag_not_at_commit")
     elif event == "workflow_run":
+        if image is not None:
+            if image.get("state") not in ("present", "absent"):
+                return out("refuse", "registry_uncertain")
+            if image["state"] == "present":
+                revision = image.get("revision")
+                if not SHA.fullmatch(revision or ""):
+                    return out("refuse", "release_image_without_identity")
+                if tag in tags and tags[tag] != revision:
+                    return out("refuse", "tag_and_image_disagree")
+                tags = {**tags, tag: revision}
         if tag in tags:
             if tags[tag] == sha:
                 # Released before: the workflow then verifies the existing image's identity and
@@ -87,6 +100,8 @@ def main(argv=None):
     ap.add_argument("--event", required=True)
     ap.add_argument("--tag-ref")
     ap.add_argument("--checks", required=True, help="JSON file: GitHub check-runs response for --sha")
+    ap.add_argument("--image-state", choices=("present", "absent", "uncertain"))
+    ap.add_argument("--image-revision")
     a = ap.parse_args(argv)
     version = json.loads(git("show", a.sha + ":plugin.json")).get("version")
     try:
@@ -106,7 +121,8 @@ def main(argv=None):
     for run in runs:
         checks.setdefault(run.get("name"), []).append(run.get("conclusion") if run.get("status") == "completed" else "pending")
     d = decide(version=version, sha=a.sha, main_head=main_head, tags=tags, checks=checks,
-               event=a.event, tag_ref=a.tag_ref, on_main=on_main, bumped=bumped)
+               event=a.event, tag_ref=a.tag_ref, on_main=on_main, bumped=bumped,
+               image=None if a.image_state is None else {"state": a.image_state, "revision": a.image_revision})
     # Only validated values reach $GITHUB_OUTPUT (no newline injection from plugin.json).
     good = parse_version(version) is not None and SHA.fullmatch(a.sha or "")
     print(f"action={d['action'] if good else 'refuse'}\nreason={d['reason']}\ntag={d['tag'] if good else ''}\n"
