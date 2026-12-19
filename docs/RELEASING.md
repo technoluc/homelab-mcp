@@ -44,7 +44,14 @@ gh release create vX.Y.Z --repo <owner>/<repo> --target <commit> \
   --title "Homelab MCP vX.Y.Z" --notes-file notes.md --latest
 ```
 
-The resulting tag run verifies the existing image and stops.
+A tag run uses the workflow file of the tagged commit (GitHub runs the workflow version of the
+event's commit), not the one on `main`. For a release commit that already contains the
+`github_release` job, the tag run only verifies. For an older release commit (v0.13.3 and
+earlier) the old workflow plans `release` and its `publish` job waits for the `release`
+environment: reject that pending deployment (Actions → the run → Review deployments →
+Reject, or `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments`
+with `state=rejected`). Nothing is built or deployed either way: even an approval would only
+verify the existing image (`Existing release image` step), never rebuild or move it.
 
 **Settings this flow needs (owner decision, apply once).** Minimal; every existing
 boundary stays (owner reviewer on `release`, pull requests and required checks on

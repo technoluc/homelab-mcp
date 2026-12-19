@@ -70,7 +70,7 @@ jobs:
             out=$(python3 scripts/registry_state.py "$IMAGE:v$version")
             state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
             revision=$(printf '%s\n' "$out" | sed -n 's/^revision=//p')
-            extra="--image-state $state"
+            extra="$extra --image-state $state"
             if [ -n "$revision" ]; then extra="$extra --image-revision $revision"; fi
           fi
           python3 scripts/release_plan.py --sha "$SHA" --event "$EVENT" $extra --checks "$RUNNER_TEMP/checks.json" | tee -a "$GITHUB_OUTPUT"
@@ -221,6 +221,11 @@ jobs:
     needs: [plan, publish]
     if: needs.plan.outputs.action == 'release' && needs.publish.result == 'success'
     runs-on: ubuntu-24.04
+    # One draft per tag, also when two runs race; a failure here never touches the published
+    # image or the deployment and can be re-run alone ("Re-run failed jobs").
+    concurrency:
+      group: release-draft-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:

@@ -320,6 +320,8 @@ class WorkflowHardeningTests(unittest.TestCase):
         self.assertNotIn("environment:", job)  # no second approval
         self.assertNotIn("packages:", job)
         self.assertIn('"draft": True', job)
+        self.assertIn("group: release-draft-${{ needs.plan.outputs.tag }}", job)
+        self.assertIn("already exists; nothing to do", job)  # idempotent re-run
         self.assertNotIn("git/refs", t)
         import re
         self.assertIsNone(re.search(r"^\s*git (push|tag)\b", t, re.M))
