@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.15.1
 
+Onboarding with an existing everyday account (owner decision: `HOMELAB_ONBOARDING_USER` set to the login user present on nearly every guest). No tool name, input schema, annotation, risk class or approval route changed; one reviewed evidence-only output field.
+
+- The onboarding card reads the account's groups inside the guest first (one fixed, allowlisted guest-agent probe under the same claim) and names `sudo`, `wheel`, `admin` or `docker` membership instead of stating "no sudo". The server itself still never uses sudo or Docker on registered hosts. A group change between card and approval blocks the install (`blocked_scope_changed`).
+- Refused at prepare, before any card: an account that does not exist or has no home directory, and an account whose `authorized_keys` already holds the server key without the onboarding tag (it would bypass `restrict` and could not be revoked). Registering such existing access is a later design step.
+- Address choice: a guest on LAN and Tailscale reports two addresses inside `diagnostics.cidrs`; exactly one Tailscale (`100.64.0.0/10`) address now wins, otherwise the single LAN address; anything else is still refused.
 - `auth_check` reports `client_profile.elicitation_modes_declared`: the elicitation modes (`form`, `url`) the current request declares, also on 2026-07-28 where they ride the request itself. Evidence only for the v0.16 approval-link research (`docs/design/v0.16-approval-link-elicitation.md`); no behaviour depends on it.
 
 ## 0.15.0

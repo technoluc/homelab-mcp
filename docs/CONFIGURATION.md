@@ -85,14 +85,23 @@ own unit and are never retried after a timeout.
 Onboarding (`prepare_host_onboarding`) registers a running QEMU guest as an
 SSH host with one approval card, without editing this file. It is off unless
 `HOMELAB_ONBOARDING=qga`. The guest must report exactly one IPv4 address inside
-`diagnostics.cidrs`, an ed25519 host key and have the central user
-`HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never uid 0) and `runuser`
+`diagnostics.cidrs` (when it reports several, exactly one Tailscale address in
+`100.64.0.0/10` wins if that range is in `diagnostics.cidrs`; otherwise nothing
+is guessed), an ed25519 host key and have the central user
+`HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never uid 0; an existing
+everyday account such as your own login user is allowed) and `runuser`
 (util-linux; images without it, such as busybox-based ones, are refused safely
 and cannot be onboarded). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
 guests can be onboarded, and the guest needs an SMBIOS UUID in its hypervisor
 configuration (its instance identity is bound at approval). Registered hosts
-live in the data volume with their own `known_hosts` and have no sudo or Docker
-access. Once verified, the alias is an SSH host for the existing read tools
+live in the data volume with their own `known_hosts`; the server never uses
+sudo or Docker on them (`sudo: none` in the registry means exactly that). The
+installed key line is `restrict`ed but still runs as that account, so before the
+card the server reads the account's groups inside the guest and the card names
+any of `sudo`, `wheel`, `admin` or `docker` (sudo rules outside groups are not
+read); a later `ssh_exec` card runs with those rights. A guest whose account
+already holds the server key without the onboarding tag is refused: that key
+would bypass `restrict` and could not be revoked by offboarding. Once verified, the alias is an SSH host for the existing read tools
 (`server_status`, `ssh_check`, `system_health`, `readonly_exec_command` without
 elevate, the `ssh_exec` card) and a target for `network_diagnose`, `http_probe`
 and `tls_check`, without editing this file or redeploying. `onboarded_host_check`

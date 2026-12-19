@@ -158,6 +158,9 @@ def _check_alias(alias):
         raise ValueError('alias is already a configured name; the configuration file wins')
 
 
+TAILNET = ipaddress.ip_network('100.64.0.0/10')
+
+
 def _pick_address(network):
     import diagnostics
     cidrs = [ipaddress.ip_network(c) for c in diagnostics.policy()[0]]  # same central policy as every probe
@@ -173,9 +176,19 @@ def _pick_address(network):
             if not ip.is_loopback and any(ip in n for n in cidrs):
                 found.add(str(ip))
     found -= _configured_addresses()
+    if len(found) > 1:
+        # Fixed central preference, no per-host config: a single Tailscale address (stable across DHCP,
+        # the same network the configured MagicDNS hosts use) wins, else the single LAN address.
+        tailnet = {a for a in found if ipaddress.ip_address(a) in TAILNET}
+        lan = found - tailnet
+        if len(tailnet) == 1:
+            found = tailnet
+        elif not tailnet and len(lan) == 1:
+            found = lan
     if len(found) != 1:
-        raise ValueError('Guest must report exactly one address inside the configured diagnostic ranges (found '
-                         + str(len(found)) + '); nothing is guessed')
+        raise ValueError('Guest must report exactly one address inside the configured diagnostic ranges, or exactly '
+                         'one Tailscale (100.64.0.0/10) address among them (found ' + str(len(found))
+                         + '); nothing is guessed')
     return found.pop()
 
 
@@ -237,8 +250,33 @@ class _Claim:
         return False
 
 
-def observe(cluster_slot, vmid):
-    """Guest identity, address and host key, read with fixed endpoints only. No change."""
+PRIVILEGED_GROUPS = ('sudo', 'wheel', 'admin', 'docker')
+GROUP = re.compile(r'[a-z_][a-z0-9_.-]{0,31}\Z')
+
+
+def parse_probe(out):
+    """Account probe output -> {'exists', 'groups', 'privileged', 'key_lines', 'untagged_key'}; None if unreadable."""
+    lines = [l.strip() for l in (out or '').splitlines() if l.strip()]
+    if lines[:1] == ['NO_USER']:
+        return {'exists': False, 'groups': [], 'privileged': [], 'key_lines': 0, 'untagged_key': False}
+    groups = keys = None
+    for line in lines:
+        word, _, rest = line.partition(' ')
+        if word == 'GROUPS':
+            groups = sorted({x for x in rest.split() if GROUP.fullmatch(x)})
+        elif word == 'KEYS':
+            parts = rest.split()
+            if len(parts) == 2 and all(x.isdigit() for x in parts):
+                keys = (int(parts[0]), int(parts[1]))
+    if groups is None or keys is None:
+        return None
+    return {'exists': True, 'groups': groups, 'privileged': [x for x in PRIVILEGED_GROUPS if x in groups],
+            'key_lines': keys[0], 'untagged_key': keys[0] > keys[1]}
+
+
+def observe(cluster_slot, vmid, account=None):
+    """Guest identity, address and host key, read with fixed endpoints only. No change.
+    With account: also the account's groups and whether the server key is already authorised (read only)."""
     if cluster_slot not in proxmox_ops.SLOTS or type(vmid) is not int or not 100 <= vmid <= 999999999:
         raise ValueError('invalid target')
     resolved = pg._resolve(cluster_slot, vmid, transport='ssh')
@@ -256,14 +294,30 @@ def observe(cluster_slot, vmid):
     if net['status'] != 'ok':
         raise ValueError('Guest agent did not report its network')
     address = _pick_address(pg._project('network', net.get('data')))
+    probe = None
     with _Claim(resolved, vmid) as claim:
         code, out = _run_exec(resolved, vmid, ['cat', '/etc/ssh/ssh_host_ed25519_key.pub'], claim=claim)
+        if account is not None:
+            blob = server_public_key().split()[1]
+            pcode, pout = _run_exec(resolved, vmid, ['sh', '-c', proxmox_ops.ONBOARD_PROBE, 'sh', account, blob], claim=claim)
+            probe = parse_probe(pout) if pcode == 0 else None
     key = parse_host_key(out) if code == 0 else None
     if key is None:
         raise ValueError('Guest has no readable ssh-ed25519 host key')
     b = resolved['base']
-    return resolved, {'slot': cluster_slot, 'vmid': vmid, 'node': b['node'], 'name': b['name'], 'address': address,
-                      'host_key': key, 'instance': resolved['instance']}
+    target = {'slot': cluster_slot, 'vmid': vmid, 'node': b['node'], 'name': b['name'], 'address': address,
+              'host_key': key, 'instance': resolved['instance']}
+    if account is not None:
+        if probe is None:
+            raise ValueError('Guest did not report the onboarding account')
+        if not probe['exists']:
+            raise ValueError('Onboarding account ' + account + ' does not exist in the guest (or has no home directory)')
+        if probe['untagged_key']:
+            raise ValueError('The MCP key is already authorised for ' + account + ' without an onboarding tag: this guest is '
+                             'already reachable, and a revocation could not remove that access. Nothing changed; registering '
+                             'existing access is a later step (v0.16).')
+        target['account'] = {'groups': probe['groups'], 'privileged': probe['privileged']}
+    return resolved, target
 
 
 def _conflicts(alias, target):
@@ -286,17 +340,37 @@ def review(action_id, plan):
     title = 'Gast onboarden · ' + plan['alias']
     scope = ('Alias ' + plan['alias'] + '\nGast qemu ' + str(t['vmid']) + ' · ' + t['name'] + ' (slot ' + t['slot'] + ', node ' + t['node'] + ')\n'
              'Adres ' + t['address'] + ' (door de gast gemeld)\nHostsleutel ' + fingerprint(t['host_key'].split()[1]) + '\n'
-             'Gebruiker ' + plan['user'] + ' (geen sudo)\nInstalleert de publieke MCP-sleutel via de guest agent (root in de gast).')
-    impact = ('Nieuwe SSH-toegang van de MCP-server tot deze gast, zonder sudo; intrekbaar met een eigen kaart. '
-              'Controleer de vingerafdruk op de Proxmox-console als je twijfelt.')
+             'Gebruiker ' + plan['user'] + ' · ' + account_text(t) + '\n'
+             'Installeert de publieke MCP-sleutel via de guest agent (root in de gast).')
+    impact = ('Nieuwe SSH-toegang van de MCP-server tot deze gast als ' + plan['user'] + '; intrekbaar met een eigen kaart. '
+              'De server gebruikt op geregistreerde hosts zelf geen sudo of Docker. '
+              + ('De sleutel krijgt wel de rechten van dit account (' + ', '.join(privileged(t)) + '), ook voor een latere '
+                 'kaartplichtige ssh_exec. ' if privileged(t) else '')
+              + 'Controleer de vingerafdruk op de Proxmox-console als je twijfelt.')
     return {'id': action_id, 'host': t['node'], 'action': KIND, 'title': title, 'script': scope, 'impact': impact,
             'operation': 'onboard', 'target': {**{k: v for k, v in t.items() if k not in ('host_key', 'instance')}, 'alias': plan['alias'],
                                                'fingerprint': fingerprint(t['host_key'].split()[1])}}
 
 
+def privileged(target):
+    return list((target.get('account') or {}).get('privileged') or [])
+
+
+def account_text(target):
+    account = target.get('account')
+    if account is None:
+        return 'accountrechten niet gelezen'
+    groups = privileged(target)
+    note = ' (sudo-regels buiten groepen niet gecontroleerd)'
+    return ('groepen met rechten: ' + ', '.join(groups) if groups else 'geen sudo-, wheel-, admin- of docker-groep') + note
+
+
 def risk(action):
     if action.get('operation') == 'revoke':
         return 'security / revoke MCP SSH access to one guest'
+    groups = privileged(action.get('target') or {})
+    if groups:
+        return 'security / new MCP SSH access to one guest (account groups: ' + ', '.join(groups) + '; server uses no sudo)'
     return 'security / new MCP SSH access to one guest (no sudo)'
 
 
@@ -314,7 +388,7 @@ def prepare(cluster_slot, vmid, alias):
     _check_alias(alias)
     u = user()
     server_public_key()
-    _, target = observe(cluster_slot, vmid)
+    _, target = observe(cluster_slot, vmid, account=u)
     if _conflicts(alias, target):
         raise ValueError('alias, address or guest is already registered')
     with core.transaction() as db:
@@ -428,7 +502,7 @@ def execute(action_id, plan):
         _check_alias(plan['alias'])
         if user() != plan['user']:
             raise ValueError('user changed')
-        resolved, current = observe(t['slot'], t['vmid'])
+        resolved, current = observe(t['slot'], t['vmid'], account=plan['user'] if 'account' in t else None)
         key = server_public_key()
     except ValueError:
         return result(1, 'Gast, beleid of sleutel kon bij uitvoering niet opnieuw worden bevestigd.', 'blocked_preflight')
@@ -485,7 +559,7 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
-        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (geen sudo).', 'verified')
+        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (de server gebruikt geen sudo).', 'verified')
     _set_state(plan['alias'], 'unverified', only_from='pending', tag=tag)
     details['tag_installed'] = True
     return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
