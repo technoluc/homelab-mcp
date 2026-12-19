@@ -64,6 +64,23 @@ class ProfileTests(unittest.TestCase):
         none = cc.profile(SimpleNamespace(request_context=None))
         self.assertIsNone(none["ui"])
 
+    def test_declared_elicitation_modes_are_evidence_only(self):
+        modes = cc.declared_elicitation_modes
+        self.assertEqual(modes(None), [])
+        self.assertEqual(modes(SimpleNamespace(elicitation=None)), [])
+        # An empty elicitation object means form only (spec backwards compatibility).
+        self.assertEqual(modes(SimpleNamespace(elicitation=SimpleNamespace(form=None, url=None))), ["form"])
+        self.assertEqual(modes(SimpleNamespace(elicitation=SimpleNamespace(form=None, url=object()))), ["url"])
+        self.assertEqual(modes(SimpleNamespace(elicitation=SimpleNamespace(form=object(), url=object()))), ["form", "url"])
+        url_modern = self.ctx(name="claude-code", version="2026-07-28")
+        url_modern.session.client_capabilities = SimpleNamespace(elicitation=SimpleNamespace(form=object(), url=object()))
+        profile = cc.profile(url_modern)
+        self.assertEqual(profile["elicitation_modes_declared"], ["form", "url"])
+        # The usable-channel fields are unchanged: nothing branches on the declaration.
+        self.assertEqual((profile["elicitation"], profile["elicitation_basis"]), (False, "unavailable_in_protocol"))
+        self.assertEqual(cc.profile(self.ctx(name="codex-mcp-client"))["elicitation_modes_declared"], [])
+        self.assertNotIn("elicitation_modes_declared", cc.profile(SimpleNamespace(request_context=None)))
+
     def test_chatgpt_report_default_characterisation(self):
         """Characterises the unchanged report default (no behaviour change). A widget client gets the
         card-driven chat report only when it is recognised as ChatGPT by clientInfo, or by openai/*

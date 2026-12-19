@@ -30,9 +30,10 @@ SERVER_KEY = ed25519(9)
 class OnboardGuest(Guest):
     """Synthetic guest: network, host key read, and the onboarding scripts run for real."""
 
-    def __init__(self, home, bindir, addresses=('192.168.40.77',), host_key=HOST_KEY, **kw):
+    def __init__(self, home, bindir, addresses=('192.168.40.77',), host_key=HOST_KEY, groups='homelab-mcp', **kw):
         super().__init__(guest={'vmid': VMID, 'name': 'fresh-vm', **kw.pop('guest', {})}, **kw)
         self.home, self.bindir, self.addresses, self.host_key = home, bindir, list(addresses), host_key
+        self.groups = groups
         self.pending = None
 
     def run(self, host, args, timeout=30):
@@ -53,7 +54,7 @@ class OnboardGuest(Guest):
             elif cmd == g.HOST_KEY_ARGV:
                 self.pending = (0, self.host_key + ' root@fresh-vm\n' + self.boot + '\n')
             else:
-                env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home)}
+                env = {'PATH': str(self.bindir) + ':/usr/bin:/bin', 'FAKE_HOME': str(self.home), 'FAKE_GROUPS': self.groups}
                 r = subprocess.run(cmd, input=(data or '').encode(), capture_output=True, env=env, timeout=10)
                 self.pending = (r.returncode, r.stdout.decode())
             return self.ok({'pid': 77})
@@ -77,7 +78,8 @@ class Base(unittest.TestCase):
         # toor is a uid-0 alias; runuser drops "-u USER --" (the synthetic guest has one user).
         (self.bindir / 'getent').write_text('#!/bin/sh\n[ "$2" = toor ] && uid=0 || uid=1000\necho "$2:x:$uid:1000::$FAKE_HOME:/bin/sh"\n')
         (self.bindir / 'runuser').write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$3" = -- ] || exit 99\nshift 3\nexec "$@"\n')
-        for f in ('getent', 'runuser'):
+        (self.bindir / 'id').write_text('#!/bin/sh\n[ "$1" = -nG ] || exit 99\necho "$FAKE_GROUPS"\n')
+        for f in ('getent', 'runuser', 'id'):
             os.chmod(self.bindir / f, 0o755)
         pub = tmp / 'id_ed25519.pub'
         pub.write_text(SERVER_KEY + ' homelab-mcp\n')
@@ -151,8 +153,48 @@ class OnboardingTests(Base):
         self.assertIn(a['target']['fingerprint'], a['script'])
         self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (no sudo)')
         self.assertEqual(self.keys(), [])
-        self.assertEqual([r[3:-2][1::2] for r in guest.runs if r[1] == 'create'], [['cat', '/etc/ssh/ssh_host_ed25519_key.pub']])
+        blob = SERVER_KEY.split()[1]
+        self.assertEqual([r[3:-2][1::2] for r in guest.runs if r[1] == 'create'],
+                         [['cat', '/etc/ssh/ssh_host_ed25519_key.pub'], ['sh', '-c', p.ONBOARD_PROBE, 'sh', 'homelab-mcp', blob]])
+        self.assertIn('geen sudo-, wheel-, admin- of docker-groep', a['script'])
         self.assertEqual(ob.registered(), [])
+
+    def test_card_shows_the_account_rights_of_an_existing_user(self):
+        self.use(self.guest(groups='aceventura adm sudo docker'), HOMELAB_ONBOARDING_USER='aceventura')
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        self.assertIn('Gebruiker aceventura · groepen met rechten: sudo, docker', a['script'])
+        self.assertIn('server gebruikt op geregistreerde hosts zelf geen sudo of Docker', a['impact'])
+        self.assertIn('rechten van dit account (sudo, docker)', a['impact'])
+        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (account groups: sudo, docker; server uses no sudo)')
+        job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'verified', job)
+        self.assertNotIn('(geen sudo)', job['result']['output'])
+
+    def test_missing_account_is_refused_at_prepare(self):
+        self.use(self.guest())
+        (self.bindir / 'getent').write_text('#!/bin/sh\nexit 2\n')
+        with self.assertRaisesRegex(ValueError, 'does not exist in the guest'):
+            ob.prepare('1', VMID, 'fresh-vm')
+
+    def test_existing_untagged_server_key_is_refused_and_nothing_changes(self):
+        guest = self.use(self.guest())
+        (self.home / '.ssh').mkdir(mode=0o700)
+        (self.home / '.ssh' / 'authorized_keys').write_text(SERVER_KEY + ' mcp-installed-by-hand\n')
+        with self.assertRaisesRegex(ValueError, 'already authorised'):
+            ob.prepare('1', VMID, 'fresh-vm')
+        self.assertEqual(self.keys(), [SERVER_KEY + ' mcp-installed-by-hand'])
+        self.assertEqual(ob.registered(), [])
+        self.assertEqual(ob.parse_probe('GROUPS a\nKEYS 2 1\n')['untagged_key'], True)
+        self.assertEqual(ob.parse_probe('GROUPS a\nKEYS 1 1\n')['untagged_key'], False)
+        self.assertIsNone(ob.parse_probe('KEYS x 1\n'))
+
+    def test_account_groups_changing_after_approval_block_the_install(self):
+        guest = self.use(self.guest())
+        a = ob.prepare('1', VMID, 'fresh-vm')
+        guest.groups = 'homelab-mcp docker'
+        job = self.run_card(a)
+        self.assertEqual(job['result']['outcome'], 'blocked_scope_changed')
+        self.assertEqual(self.keys(), [])
 
     def test_one_card_installs_pins_proves_and_registers(self):
         self.use(self.guest())
@@ -294,7 +336,7 @@ class ClaimTests(Base):
         a = ob.prepare('1', VMID, 'fresh-vm')
         real = guest.run
         def uncertain(host, args, timeout=30):
-            if args[1] == 'create' and args[2].endswith('/agent/exec') and 'sh' in args[3:6]:
+            if args[1] == 'create' and args[2].endswith('/agent/exec') and '--input-data' in args:
                 return {'exit_code': 124, 'output': 'SSH timeout'}
             return real(host, args, timeout)
         with patch('core.run', side_effect=uncertain):
@@ -475,6 +517,21 @@ class ExistingToolsTests(Base):
         with patch.dict(p.os.environ, {'DIAGNOSTIC_CIDRS': '198.51.100.0/24'}):
             with self.assertRaises(ValueError):
                 ob._pick_address({'interfaces': [{'addresses': [{'family': 'ipv4', 'address': '192.168.40.77', 'prefix': 24}]}]})
+
+    def test_a_single_tailscale_address_wins_over_the_lan_address(self):
+        # 0.15.1: a guest on LAN and Tailscale reports two in-range addresses; one fixed central rule picks.
+        def net(*ips):
+            return {'interfaces': [{'addresses': [{'family': 'ipv4', 'address': a, 'prefix': 24} for a in ips]}]}
+        with patch.dict(p.os.environ, {'DIAGNOSTIC_CIDRS': '198.51.100.0/24,100.64.0.0/10'}):
+            self.assertEqual(ob._pick_address(net('198.51.100.77', '100.64.0.7')), '100.64.0.7')
+            self.assertEqual(ob._pick_address(net('100.64.0.7', '198.51.100.77', '198.51.100.78')), '100.64.0.7')
+            self.assertEqual(ob._pick_address(net('198.51.100.77')), '198.51.100.77')
+            for ips in (('100.64.0.7', '100.64.0.8'), ('198.51.100.77', '198.51.100.78')):
+                with self.assertRaisesRegex(ValueError, 'nothing is guessed'):
+                    ob._pick_address(net(*ips))
+        # Tailscale outside the central policy is never used.
+        with patch.dict(p.os.environ, {'DIAGNOSTIC_CIDRS': '198.51.100.0/24'}):
+            self.assertEqual(ob._pick_address(net('198.51.100.77', '100.64.0.7')), '198.51.100.77')
 
     def test_only_verified_rows_while_enabled_and_configuration_wins(self):
         self.onboard()

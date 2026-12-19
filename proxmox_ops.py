@@ -142,7 +142,23 @@ grep -vF -- "$2" "$f" > "$t" || true
 chmod 600 "$t"; mv -f "$t" "$f"
 echo REMOVED' sh "$h" "$tag"
 """
+# Read-only account probe at onboarding prepare (onboarding.py): the account's groups (shown on the card)
+# and how many authorized_keys lines already carry the server's key blob, in total and with the
+# onboarding tag. Root only resolves the user; the file is read as that user (runuser), never written.
+ONBOARD_PROBE=r"""set -eu
+u=$1
+e=$(getent passwd "$u") || { echo NO_USER; exit 0; }
+uid=$(printf %s "$e" | cut -d: -f3); h=$(printf %s "$e" | cut -d: -f6)
+if [ -z "$uid" ] || [ "$uid" = 0 ] || [ -z "$h" ] || [ ! -d "$h" ]; then echo NO_USER; exit 0; fi
+g=$(id -nG "$u" 2>/dev/null) || g=?
+printf 'GROUPS %s\n' "$g"
+exec runuser -u "$u" -- sh -c 'f=$1/.ssh/authorized_keys
+if [ -L "$1/.ssh" ] || [ -L "$f" ] || [ ! -f "$f" ]; then echo KEYS 0 0; exit 0; fi
+a=$(grep -cF -- "$2" "$f" || true); t=$(grep -F -- "$2" "$f" | grep -cF homelab-mcp-onboard: || true)
+echo KEYS "$a" "$t"' sh "$h" "$2"
+"""
 QGA_ONBOARD=tuple(re.compile("sh\x00-c\x00"+re.escape(x)+"\x00sh\x00"+ONBOARD_USER+r"\Z") for x in (ONBOARD_INSTALL,ONBOARD_REVOKE))
+QGA_EXEC=QGA_EXEC+(re.compile("sh\x00-c\x00"+re.escape(ONBOARD_PROBE)+"\x00sh\x00"+ONBOARD_USER+r"\x00[A-Za-z0-9+/]{68}\Z"),)
 _INPUT=re.compile(r"(?:restrict ssh-ed25519 [A-Za-z0-9+/=]{16,128} homelab-mcp-onboard:[A-Za-z0-9_-]{16,64}|homelab-mcp-onboard:[A-Za-z0-9_-]{16,64})\n\Z")
 _NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 

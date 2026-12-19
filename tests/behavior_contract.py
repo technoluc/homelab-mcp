@@ -85,6 +85,7 @@ ADDITIONS_ALLOWED = {
     "tool:onboarded_host_check": "v0.14 A3: fixed read-only identity check (hostname, uptime) with the pinned key",
     "client_profile:oauth_client": "0.13.3: OAuth registration label (openbot/chatgpt/claude/loopback/other/unknown); presentation only",
     "client_profile:oauth_client_basis": "0.13.3: fixed basis 'oauth_registration' for oauth_client",
+    "client_profile:elicitation_modes_declared": "0.16 research: elicitation modes the request declares ([], form, url); evidence only, nothing branches on it",
     "param:job_progress.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
     "param:job_wait.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
 }

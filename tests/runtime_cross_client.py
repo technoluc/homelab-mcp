@@ -193,6 +193,7 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(profile["client"], family)
                         if mode != "legacy":
                             self.assertEqual((profile["elicitation"], profile["elicitation_basis"]), (False, "unavailable_in_protocol"))
+                        self.assertIsInstance(profile["elicitation_modes_declared"], list)
                         names = {t.name for t in await client.list_tools()}
                         self.assertFalse(APP_ONLY & names, "private widget callback offered to a text-only client")
                         self.assertTrue({"ssh_exec", "job_wait", "job_progress", "approval_link"} <= names)
