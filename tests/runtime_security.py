@@ -128,6 +128,77 @@ class ConfigurationTests(unittest.TestCase):
                     auth_config.build_auth()
 
 
+class OpenBotRegistrationTests(unittest.TestCase):
+    """OpenBot 0.92.x registers by DCR with http://127.0.0.1:<port>/mcp-auth (then localhost).
+    Opt-in family, loopback only; existing clients unchanged."""
+    OPENBOT_OK = ("http://127.0.0.1:28417/mcp-auth", "http://localhost:51234/mcp-auth",
+                  "http://127.0.0.1:28417/callback")
+    NEVER = ("openbot://mcp-auth", "https://openbot.run/oauth/mcp-callback", "https://openbot.run/mcp-sign-in/web",
+             "https://openbot.run/mcp-sign-in/app", "http://192.0.2.5:3000/mcp-sign-in/web",
+             "https://evil.example/mcp-auth", "https://openbot.run.evil.example/mcp-sign-in/web",
+             "http://127.0.0.1:28417/mcp-auth/../admin", "https://openbot.run/mcp-sign-in/web/extra")
+    EXISTING_OK = ("https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:33418/callback",
+                   "http://127.0.0.1:1455/callback/x1", "https://claude.ai/api/mcp/auth_callback")
+
+    def client(self, families):
+        from types import SimpleNamespace
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        verifier = SimpleNamespace(required_scopes=list(auth_config.SCOPES), verify_token=None)
+        with patch.dict(os.environ, {**ENV, "HOMELAB_OAUTH_CLIENTS": families, "HOME": tempfile.mkdtemp(),
+                                      "XDG_DATA_HOME": tempfile.mkdtemp()}, clear=True), \
+             patch.object(auth_config, "owner_verifier", return_value=verifier):
+            proxy = auth_config.build_auth()
+        proxy.set_mcp_path("/mcp")
+        return TestClient(Starlette(routes=proxy.get_routes("/mcp")), base_url=ENV["PUBLIC_URL"])
+
+    @staticmethod
+    def body(uri):
+        # Exactly the client metadata OpenBot builds (mcp-oauth-provider.ts clientMetadata).
+        return {"client_name": "OpenBot", "client_uri": "https://openbot.run", "logo_uri": "https://openbot.run/icon-512x512.png",
+                "redirect_uris": [uri], "application_type": "native", "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"], "token_endpoint_auth_method": "none"}
+
+    def test_refused_without_the_family_and_logged_redacted(self):
+        c = self.client("chatgpt,claude-code,codex,claude")
+        with self.assertLogs("homelab_mcp.oauth", "WARNING") as logs:
+            r = c.post("/register", json=self.body("http://127.0.0.1:28417/mcp-auth"))
+        self.assertEqual((r.status_code, r.json()["error"]), (400, "invalid_redirect_uri"))
+        self.assertEqual(logs.output, ["WARNING:homelab_mcp.oauth:OAuth client registration refused: "
+                                       "error=invalid_redirect_uri redirect=loopback /mcp-auth"])
+        for uri in self.EXISTING_OK:
+            self.assertEqual(c.post("/register", json=self.body(uri)).status_code, 201, uri)
+
+    def test_openbot_family_allows_only_its_exact_redirects(self):
+        c = self.client("chatgpt,claude-code,codex,claude,openbot")
+        for uri in self.OPENBOT_OK + self.EXISTING_OK:
+            with self.subTest(uri=uri):
+                r = c.post("/register", json=self.body(uri))
+                self.assertEqual(r.status_code, 201, r.text)
+                self.assertEqual(r.json()["token_endpoint_auth_method"], "none")
+        for uri in self.NEVER:
+            with self.subTest(uri=uri), self.assertLogs("homelab_mcp.oauth", "WARNING"):
+                self.assertEqual(c.post("/register", json=self.body(uri)).status_code, 400)
+
+    def test_openbot_alone_does_not_admit_other_clients(self):
+        c = self.client("openbot")
+        for uri in ("https://chatgpt.com/connector_platform_oauth_redirect", "https://claude.ai/api/mcp/auth_callback",
+                    "http://127.0.0.1:1455/callback/x1"):
+            with self.subTest(uri=uri), self.assertLogs("homelab_mcp.oauth", "WARNING"):
+                self.assertEqual(c.post("/register", json=self.body(uri)).status_code, 400)
+
+    def test_redirect_class_never_echoes_secrets_or_private_addresses(self):
+        rc = auth_config.redirect_class
+        self.assertEqual(rc("http://127.0.0.1:28417/mcp-auth?code=SECRET"), "loopback /mcp-auth")
+        self.assertEqual(rc("https://user:pw@192.0.2.9/x"), "https <address> /x")
+        self.assertEqual(rc("https://nas.local/cb"), "https <private-name> /cb")
+        self.assertEqual(rc("http://198.51.100.5:3000/mcp-sign-in/web"), "http <non-loopback> /mcp-sign-in/web")
+        self.assertEqual(rc("myapp://cb"), "custom-scheme")
+        self.assertEqual(rc("https://openbot.run/%0aINJECT"), "https openbot.run <path>")
+        for bad in (None, 42, "x" * 3000):
+            self.assertEqual(rc(bad), "invalid")
+
+
 class WebRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_cross_origin_and_missing_origin_denied_before_decision(self):
         routes = {}

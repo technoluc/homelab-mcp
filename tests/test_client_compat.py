@@ -9,7 +9,7 @@ class ClientFamilyTests(unittest.TestCase):
     def test_fixed_labels_never_echo_raw_names(self):
         for raw, family in (("codex-mcp-client", "codex"), ("Codex", "codex"), ("claude-code", "claude-code"),
                             ("openai-mcp", "chatgpt"), ("ChatGPT", "chatgpt"), ("claude-ai", "claude"),
-                            ("my <script>", "other"), ("", "unknown"), (None, "unknown"), (42, "unknown")):
+                            ("my <script>", "other"), ("openbot", "openbot"), ("OpenBot-probe", "openbot"), ("", "unknown"), (None, "unknown"), (42, "unknown")):
             with self.subTest(raw=raw):
                 self.assertEqual(cc.client_family(raw), family)
 
@@ -24,6 +24,16 @@ class OAuthFamilyTests(unittest.TestCase):
         self.assertIn("https://claude.ai/api/mcp/auth_callback", cc.oauth_redirect_patterns("claude"))
         for pattern in default:
             self.assertFalse(pattern.startswith("http://") and "localhost" not in pattern and "127.0.0.1" not in pattern)
+
+    def test_openbot_family_is_opt_in_and_exact(self):
+        self.assertNotIn("openbot", cc.DEFAULT_OAUTH_CLIENTS)
+        default = cc.oauth_redirect_patterns("")
+        self.assertNotIn("http://127.0.0.1/mcp-auth", default)
+        patterns = cc.oauth_redirect_patterns("openbot")
+        self.assertIn("http://127.0.0.1/mcp-auth", patterns)
+        for pattern in patterns:
+            self.assertNotIn("*", pattern)
+            self.assertTrue(pattern.startswith(("http://127.0.0.1/", "http://localhost/")))  # loopback only
 
     def test_unknown_or_empty_explicit_value_fails_closed(self):
         for value in ("chatgpt,unknown", "*", ",", "localhost"):
@@ -53,6 +63,33 @@ class ProfileTests(unittest.TestCase):
         self.assertIs(modern["tasks"], False)
         none = cc.profile(SimpleNamespace(request_context=None))
         self.assertIsNone(none["ui"])
+
+    def test_chatgpt_report_default_characterisation(self):
+        """Characterises the unchanged report default (no behaviour change). A widget client gets the
+        card-driven chat report only when it is recognised as ChatGPT by clientInfo, or by openai/*
+        request metadata when it does not announce the UI extension itself. A client that announces
+        the UI extension with an unrecognised clientInfo gets the job_wait instruction instead
+        (observed with ChatGPT on 2026-12-18: auto_report false, job_wait used, one follow-up path).
+        Fourth value: the card asks the chat to end its turn (card-driven report) instead of job_wait."""
+        def present(ctx):
+            prof = cc.profile(ctx)
+            out = cc.approval_presentation("a" * 32, prof, ui_enabled=True, web_enabled=True,
+                                           approval_url="https://mcp.example.invalid/approvals/x")
+            return prof["client"], prof["ui_basis"], out["report_default"], "END YOUR TURN" in out["approval"]
+        meta = {"openai/locale": "nl-NL"}
+        self.assertEqual(present(self.ctx(name="openai-mcp", ui=True)), ("chatgpt", "ui_extension_announced", True, True))
+        self.assertEqual(present(self.ctx(name=None, meta=meta)), ("unknown", "chatgpt_host_metadata", True, True))
+        self.assertEqual(present(self.ctx(name="openai-mcp")), ("chatgpt", "chatgpt_client", True, True))
+        # The observed case: UI extension announced, clientInfo not recognisable, openai/* metadata present.
+        self.assertEqual(present(self.ctx(name=None, ui=True, meta=meta)), ("unknown", "ui_extension_announced", False, False))
+        self.assertEqual(present(self.ctx(name="some-host", ui=True, meta=meta)), ("other", "ui_extension_announced", False, False))
+        # Observed with ChatGPT on 2026-12-18 (auth_check): clientInfo maps to codex and the UI
+        # extension is announced. Codex-family clients keep the job_wait path (one follow-up path;
+        # autonomous continuation was confirmed live), the card's report box stays available.
+        self.assertEqual(present(self.ctx(name="codex-mcp-client", ui=True)), ("codex", "ui_extension_announced", False, False))
+        self.assertEqual(present(self.ctx(name="codex-mcp-client", ui=True, meta=meta)), ("codex", "ui_extension_announced", False, False))
+        # Text-only clients keep the link plus job_wait.
+        self.assertEqual(present(self.ctx(name="claude-code"))[2:], (False, False))
 
     def test_app_only_marker(self):
         self.assertTrue(cc.is_app_only({"ui": {"visibility": ["app"]}}))

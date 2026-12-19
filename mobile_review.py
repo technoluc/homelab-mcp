@@ -174,6 +174,21 @@ def gate():
     if not enabled(): return page('<h1>Mobiele webfallback uitgeschakeld</h1>',404)
 def deny():
     return page('<h1>Geen toegang of sessie verlopen</h1><p>Ga terug naar de chat en open het verzoek opnieuw.</p>',403)
+SESSION_MINUTES=5
+def session_expired(token=None):
+    # The review session (not the card) ended: nothing was decided. Reveal nothing about the
+    # action to a requester without a valid session; the link only restarts the owner login.
+    again=('<p><a class="button" href="/approvals/'+esc(token)+'">Opnieuw inloggen en beoordelen</a></p>') if token and ID.fullmatch(token) else ''
+    return page('<h1>Reviewsessie verlopen · niets beslist</h1><p>Een reviewsessie geldt '+str(SESSION_MINUTES)+' minuten na het inloggen. '
+                'Je keuze is niet verwerkt. Open het verzoek opnieuw om in te loggen; is de kaart zelf inmiddels verlopen, '
+                'dan zie je dat na het inloggen.</p>'+again,403)
+def not_processed(token):
+    # Same refusal (403) as before; only says plainly that nothing was decided here.
+    return page('<h1>Keuze niet verwerkt · niets beslist</h1><p>De kaart is verlopen, elders al beslist of het formulier is niet meer geldig. '
+                'Bekijk de actuele status.</p><p><a class="button" href="/approvals/'+esc(token)+'">Actuele status</a></p>',403)
+def login_failed():
+    return page('<h1>Inloggen niet voltooid · niets beslist</h1><p>Het inloggen duurde langer dan '+str(SESSION_MINUTES)+' minuten of is mislukt. '
+                'Open de goedkeuringslink uit de chat opnieuw.</p>',403)
 
 def register(mcp, scope_guard=None, title_prefix=''):
     # Optional fixed runtime scope (fixture preview). Production remains unchanged.
@@ -202,7 +217,7 @@ def register(mcp, scope_guard=None, title_prefix=''):
             cookie(r,COOKIE,sid,ttl);clear_cookie(r,LOGIN_COOKIE)
             return r
         except Exception:
-            r=deny();clear_cookie(r,LOGIN_COOKIE);return r
+            r=login_failed();clear_cookie(r,LOGIN_COOKIE);return r
 
     @mcp.custom_route('/approvals/{action_id}',methods=['GET'])
     async def review(request):
@@ -235,6 +250,7 @@ def register(mcp, scope_guard=None, title_prefix=''):
                 impact=BATCH_IMPACT_NL if batch else p.get('impact','Controleer het volledige commando.')
                 details+='<p>Na jouw goedkeuring mag de opdracht maximaal '+esc(queue_terms['queue_seconds'])+' seconden in de wachtrij staan voordat de uitvoering start. De huidige kaartvervaltijd blijft ongewijzigd.</p>'
                 details+=affected+'<p class="k">Actie-ID: '+esc(token)+'</p>'
+                details+='<p class="k">Deze reviewsessie loopt tot '+esc(time.strftime('%H:%M:%S UTC',time.gmtime(s[1])))+'; de kaart zelf tot '+esc(time.strftime('%H:%M UTC',time.gmtime(a['expires'])))+'.</p>'
                 form='<form method="post" action="/approvals/'+esc(token)+'/decision" class="decide"><input type="hidden" name="csrf" value="'+esc(csrf_for(s[0],token,review_fingerprint))+'"><button name="decision" value="reject">Afwijzen</button><button class="primary" name="decision" value="approve">Goedkeuren</button></form>'
                 return page(review_html(title_prefix+p.get('title','Opdracht goedkeuren'),p,risk,impact,shell_review_notes(p,token),scope,form,details),approval_form=True)
             progress=core.job_status(token)
@@ -265,11 +281,17 @@ def register(mcp, scope_guard=None, title_prefix=''):
             form=parse_qs(raw.decode(),strict_parsing=True)
             if set(form)!={'csrf','decision'} or any(len(v)!=1 for v in form.values()): return deny()
             token=request.path_params['action_id']
+            if not ID.fullmatch(token): return deny()
+            current=session(request.cookies.get(COOKIE),token)
+            if not current: return session_expired(token)
+            if current[2]: return not_processed(token)  # already decided in this session
             if scope_guard is not None:
-                current=session(request.cookies.get(COOKIE),token)
-                if not current or current[2]: return deny()
                 checked(token)
-            result=web_decide(request.cookies.get(COOKIE),token,form['csrf'][0],form['decision'][0])
+            try:
+                web_decide(request.cookies.get(COOKIE),token,form['csrf'][0],form['decision'][0])
+            except ValueError:
+                # Valid owner session, but the card expired, was decided elsewhere or the form is stale.
+                return not_processed(token)
             return redirect(review_url(token))
         except (ValueError,UnicodeError): return deny()
 
