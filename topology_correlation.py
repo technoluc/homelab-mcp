@@ -6,8 +6,17 @@ import arcane_ops
 MAX_NODES=2048
 MAX_EDGES=4096
 
-def build(snapshot,pve,arcane):
+def discovery_state(guest,configured,onboarded):
+    """A1 discovery: which management path covers a guest. Grants nothing; identity is verified elsewhere."""
+    if guest["template"]: return "template"
+    if guest.get("host_candidate") in configured: return "configured"
+    if onboarded.get((guest["_slot"],guest["vmid"])): return "onboarded"
+    return "discovered"
+
+def build(snapshot,pve,arcane,onboarded=None):
+    onboarded=onboarded or {}
     nodes=[];edges=[];warnings=[]
+    discovery={"configured":0,"onboarded":0,"discovered":0,"template":0}
     def node(id,kind,**fields):
         nodes.append({"id":id,"kind":kind,**fields})
     def edge(a,b,kind,confidence,source,host=None):
@@ -28,8 +37,11 @@ def build(snapshot,pve,arcane):
         for g in cl.get("guests",[]):
             gid=g["id"]
             host=g.get("host_candidate")
+            managed=discovery_state({**g,"_slot":slot},hosts,onboarded)
+            discovery[managed]+=1
+            extra={"onboarded_alias":onboarded[(slot,g["vmid"])][0],"onboarded_state":onboarded[(slot,g["vmid"])][1]} if managed=="onboarded" else {}
             node(gid,"pve_guest",name=g["name"],vmid=g["vmid"],guest_type=g["type"],state=g["state"],
-                 host=host,template=g["template"],cluster_slot=slot,node=g["node"])
+                 host=host,template=g["template"],cluster_slot=slot,node=g["node"],management=managed,**extra)
             edge(gid,"pve-node:"+slot+":"+g["node"],"guest_placement","api_reported","pve.cluster/resources")
             # A MAC from the guest's Proxmox config seen on exactly one managed
             # host's interfaces confirms the identity; otherwise stay candidate.
@@ -85,7 +97,16 @@ def build(snapshot,pve,arcane):
         return {"status":"partial","proxmox_status":pve.get("status"),"arcane_status":arcane.get("status"),
                 "nodes":[],"edges":[],"warnings":[{"kind":"topology_projection_limit"}]}
     return {"status":status,"proxmox_status":pve.get("status"),"arcane_status":arcane.get("status"),
-            "nodes":nodes,"edges":edges,"warnings":warnings}
+            "nodes":nodes,"edges":edges,"warnings":warnings,
+            "discovery":{**discovery,"note":"discovered = seen in Proxmox, neither configured nor onboarded; no access, identity or reachability implied"}}
+
+def registry():
+    """(cluster slot, vmid) -> (alias, state) from the local onboarding registry; read-only, no network."""
+    try:
+        import onboarding
+        return {(r["slot"],r["vmid"]):(r["alias"],r["state"]) for r in onboarding.registered()}
+    except Exception:
+        return {}
 
 def collect(snapshot):
     # Both adapters perform zero network I/O when disabled.
@@ -94,6 +115,7 @@ def collect(snapshot):
     except Exception: pve={"status":"unknown"}
     try: arcane=arcane_ops.collect()
     except Exception: arcane={"status":"unknown"}
+    onboarded=registry()
     # If collection took longer than the infrastructure TTL, do not persist
     # time-inconsistent correlation edges. API data may be re-read explicitly.
     now=int(time.time())
@@ -101,6 +123,6 @@ def collect(snapshot):
     if now-start>300 or now<start:
         return {'status':'partial','proxmox_status':pve.get('status'),'arcane_status':arcane.get('status'),
                 'observed_at':now,'nodes':[],'edges':[],'warnings':[{'kind':'topology_observation_window_exceeded'}]}
-    result=build(snapshot,pve,arcane)
+    result=build(snapshot,pve,arcane,onboarded)
     result["observed_at"]=int(time.time())
     return result

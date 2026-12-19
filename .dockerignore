@@ -33,12 +33,17 @@
 !infra_ops.py
 !topology_ops.py
 !proxmox_ops.py
+!proxmox_guest.py
+!proxmox_guest_action.py
+!onboarding.py
 !proxmox_power.py
 !action_intent.py
 !proxmox_provision.py
 !proxmox_transport.py
 !container_cleanup.py
 !secret_entry.py
+!secret_sinks.py
+!provider_delivery.py
 !arcane_ops.py
 !topology_correlation.py
 !inventory_secrets.py

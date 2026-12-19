@@ -137,6 +137,51 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(identity["config_commit"], expected_config)
                 self.assertIn("build", result)  # unchanged field, kept for existing readers
 
+    async def test_proxmox_guest_info_is_read_only_for_every_client(self):
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "proxmox_guest_info")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "sections"})
+                    self.assertNotIn("exec", str(tool.inputSchema))
+                    args = {"cluster_slot": "1", "vmid": 118}
+                    with patch.dict(os.environ, {"HOMELAB_QGA_INFO": ""}):
+                        result = (await client.call_tool("proxmox_guest_info", args)).structured_content
+                    self.assertEqual(result["status"], "policy_disabled")  # off until enabled centrally
+                    with patch.dict(os.environ, {"HOMELAB_QGA_INFO": "on"}):
+                        result = (await client.call_tool("proxmox_guest_info", args)).structured_content
+                    self.assertEqual(result["status"], "not_configured")  # no Proxmox slot in this environment
+                    for bad in ({"cluster_slot": "1", "vmid": 118, "sections": ["file-read"]},
+                                {"cluster_slot": "1", "vmid": 5}, {"cluster_slot": "1", "vmid": 118, "node": "hv-2"}):
+                        with self.assertRaises(Exception):
+                            await client.call_tool("proxmox_guest_info", bad)
+
+    async def test_proxmox_guest_check_is_policy_gated_for_every_client(self):
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "proxmox_guest_check")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "profile", "unit", "lines"})
+                    args = {"cluster_slot": "1", "vmid": 118, "profile": "failed_units"}
+                    # Default: off (new guest-root capability). Nothing sent, no card.
+                    with patch.dict(os.environ, {"HOMELAB_QGA_PROFILES": ""}):
+                        result = (await client.call_tool("proxmox_guest_check", args)).structured_content
+                    self.assertEqual(result["status"], "policy_disabled")
+                    self.assertNotIn("approval_url", result)
+                    # Enabled centrally with one word; no cluster is configured here: still nothing sent, no card.
+                    with patch.dict(os.environ, {"HOMELAB_QGA_PROFILES": "default"}):
+                        result = (await client.call_tool("proxmox_guest_check", args)).structured_content
+                    self.assertEqual(result["status"], "not_configured")
+                    self.assertNotIn("approval_url", result)
+                    for bad in ({"cluster_slot": "1", "vmid": 118, "profile": "exec"},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "service_status", "unit": "x;id"},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "journal_tail", "unit": "a.service", "lines": 500},
+                                {"cluster_slot": "1", "vmid": 118, "profile": "failed_units", "argv": ["sh"]}):
+                        with self.assertRaises(Exception):
+                            await client.call_tool("proxmox_guest_check", bad)
+
     async def test_text_only_clients_get_web_review_and_no_capability(self):
         for name, family in (("codex-mcp-client", "codex"), ("claude-code", "claude-code"), (None, "unknown")):
             for mode in ("legacy", "2026-07-28"):

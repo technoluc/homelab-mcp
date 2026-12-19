@@ -389,7 +389,10 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertRegex(catalog["schema_sha256_16"], r"^[0-9a-f]{16}$")
                     self.assertEqual(catalog["model_visible_count"], len(public))
                     self.assertEqual(catalog["model_visible_count"] + catalog["app_only_count"], catalog["count"])
-                    added={"approval_inbox","routine_policy_status","routine_backup_volume","routine_verify_backup","routine_test_restore","routine_test_image",
+                    added={"proxmox_guest_info", "proxmox_guest_check",  # v0.14 A1/A2 candidates (read-only)
+                           "secret_sink_link", "secret_sink_status", "prepare_secret_delivery", "prepare_guest_service_action",  # v0.14 A3-A6
+                           "prepare_host_onboarding", "prepare_host_offboarding", "onboarded_hosts", "onboarded_host_check",
+                           "approval_inbox","routine_policy_status","routine_backup_volume","routine_verify_backup","routine_test_restore","routine_test_image",
                            "transfer_session_status","job_output_runs","job_output_page","job_output_download","file_download_part","approval_renew_shell","ssh_exec_file","filesystem_capacity","proxmox_vm_preflight","prepare_proxmox_vm","readonly_exec_command","app_backup","app_backup_verify","app_data_baseline","app_data_compare","test_container_run","job_wait","file_upload_link","file_upload_link_status","prepare_container_remove","coolify_app_secret_link","coolify_app_secret_status","homelab_overview"}
                     expected_public=(set(baseline)-{"approval_decide","job_notification_claim","job_notification_result"})|added|{"homelab_control_center","homelab_service_manager"}
                     self.assertEqual(public,expected_public)

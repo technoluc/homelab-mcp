@@ -123,6 +123,17 @@ def compare(golden, current):
 ADDITIONS_ALLOWED = {
     # "approval_path:<tool>": "reason",
     "approval_path:homelab_overview": "direct: read-only composite of the stored snapshot and the job ledger, no SSH, no card",
+    # v0.14 candidate, reviewed 2026-12-18 (design doc: docs/design/v0.14-autonomous-infrastructure.md).
+    "approval_path:proxmox_guest_info": "direct: fixed guest-agent read endpoints, no exec; one central switch (HOMELAB_QGA_INFO), deny tag respected",
+    "approval_path:proxmox_guest_check": "direct: five fixed read-only profiles inside the verified identity scope",
+    "approval_path:onboarded_hosts": "direct: registry listing, no guest or host contact",
+    "approval_path:onboarded_host_check": "direct: fixed hostname/uptime over the pinned key; address follow needs verified identity",
+    "approval_path:secret_sink_link": "direct: reserves one owner slot; the owner's own submit on the Authentik page writes",
+    "approval_path:secret_sink_status": "direct: slot state only, never the value",
+    "approval_path:prepare_host_onboarding": "card: new SSH access (security/access change)",
+    "approval_path:prepare_host_offboarding": "card: revokes access",
+    "approval_path:prepare_secret_delivery": "card: provider secret written to a host",
+    "approval_path:prepare_guest_service_action": "card: service restart inside a guest (interruption)",
 }
 
 

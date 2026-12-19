@@ -63,15 +63,15 @@ environment).
 - OpenBot runs its agents through provider CLIs (for example the Claude Code or Codex
   CLI), so `clientInfo` names that CLI (`claude-code`), not OpenBot. The server
   therefore also labels each request with `oauth_client`, taken from its own OAuth
-  registration behind the access token: `openbot` (DCR redirect `/mcp-auth` only),
+  registration behind the access token: `openbot` (DCR registration containing the loopback `/mcp-auth`, also next to its `/callback` fallback),
   `chatgpt` / `claude` (CIMD host), `loopback` (a plain `/callback`, shared by Claude
   Code, Codex and OpenBot), `other` or `unknown`. `auth_check.client_profile` shows both.
   The label selects presentation text only; authorization, risk and approval never read it.
 - Follow-up for OpenBot (text-only, job_wait path): in the 0.13.2 acceptance its agent
   ended the turn right after the approval link and continued only after an extra owner
   message. For `oauth_client=openbot` the approval instruction adds one sentence: the
-  owner sends no chat message, so call `job_wait` in the same turn until the state is
-  terminal, then report and continue. Every other client keeps the exact 0.13.2 text.
+  owner sends no chat message, so write the complete `approval_url` as plain text and call
+  `job_wait` in the same turn until the state is terminal, then report and continue. Every other client keeps the exact 0.13.2 text.
   If OpenBot's runtime still ends the turn, the remaining route is OpenBot's own signed
   webhook routine (mechanism B): the server would post the terminal outcome to a routine
   URL of the agent. That needs a new per-agent signing secret and an outbound

@@ -73,6 +73,16 @@ TEXT_CHANGES_ALLOWED = {
 # Existing client_profile fields are still compared exactly.
 ADDITIONS_ALLOWED = {
     "tool:homelab_overview": "v0.15 E4: one compact read-only status from the stored snapshot and job ledger (no SSH, no card); replaces five status calls",
+    "tool:proxmox_guest_info": "v0.14 A1: read-only QEMU guest agent info on fixed GET endpoints (no exec/file-read)",
+    "tool:proxmox_guest_check": "v0.14 A2: fixed read-only guest-agent profiles behind one central policy, default off",
+    "tool:secret_sink_link": "v0.14 A4: owner-only entry into a centrally enabled built-in sink (default none); owner submit authorises one slot",
+    "tool:secret_sink_status": "v0.14 A4: read-only slot status, never returns the value",
+    "tool:prepare_secret_delivery": "v0.14 A5: card-bound provider-to-host delivery (Cloudflare tunnel token), off without central account, token file and sink",
+    "tool:prepare_guest_service_action": "v0.14 A6: card-bound systemd restart in a QEMU guest via the agent, central HOMELAB_QGA_ACTIONS default off",
+    "tool:prepare_host_onboarding": "v0.14 A3: one card onboards a guest (key via agent, pinned host key, nonce proof), HOMELAB_ONBOARDING default off, no sudo",
+    "tool:prepare_host_offboarding": "v0.14 A3: card-bound revocation of an onboarded host",
+    "tool:onboarded_hosts": "v0.14 A3: read-only registry listing",
+    "tool:onboarded_host_check": "v0.14 A3: fixed read-only identity check (hostname, uptime) with the pinned key",
     "client_profile:oauth_client": "0.13.3: OAuth registration label (openbot/chatgpt/claude/loopback/other/unknown); presentation only",
     "client_profile:oauth_client_basis": "0.13.3: fixed basis 'oauth_registration' for oauth_client",
     "param:job_progress.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",

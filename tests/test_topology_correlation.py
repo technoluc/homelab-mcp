@@ -67,3 +67,42 @@ class CorrelationTests(unittest.TestCase):
         s=snapshot();s["hosts"][0]["docker_status"]="failed"
         x=t.build(s,pve(),arcane())
         self.assertNotIn("agent_host_correlation",{e["kind"] for e in x["edges"]})
+
+
+class DiscoveryTests(unittest.TestCase):
+    """A1: a guest the owner never configured is listed as discovered, without any access."""
+    def guests(self):
+        g=pve()
+        g["clusters"][0]["guests"]+=[
+            {"id":"pve:1:130","name":"new-vm","vmid":130,"type":"qemu","state":"running","node":"hv-2","template":False,"host_candidate":None},
+            {"id":"pve:1:131","name":"onb-vm","vmid":131,"type":"qemu","state":"running","node":"hv-2","template":False,"host_candidate":None},
+            {"id":"pve:1:900","name":"tpl","vmid":900,"type":"qemu","state":"stopped","node":"hv-2","template":True,"host_candidate":None}]
+        return g
+
+    def test_management_states_and_counts(self):
+        x=t.build(snapshot(),self.guests(),arcane(),{("1",131):("onb","verified")})
+        by={n["vmid"]:n for n in x["nodes"] if n["kind"]=="pve_guest"}
+        self.assertEqual(by[120]["management"],"configured")
+        self.assertEqual(by[130]["management"],"discovered")
+        self.assertEqual((by[131]["management"],by[131]["onboarded_alias"],by[131]["onboarded_state"]),("onboarded","onb","verified"))
+        self.assertEqual(by[900]["management"],"template")
+        self.assertEqual({k:x["discovery"][k] for k in ("configured","onboarded","discovered","template")},
+                         {"configured":1,"onboarded":1,"discovered":1,"template":1})
+
+    def test_discovery_grants_no_edges(self):
+        x=t.build(snapshot(),self.guests(),arcane())
+        for e in x["edges"]:
+            self.assertNotIn(e["to"],("pve:1:130",))
+            if e["from"]=="pve:1:130": self.assertEqual(e["kind"],"guest_placement")
+
+    def test_unreadable_registry_is_empty(self):
+        with patch("onboarding.registered",side_effect=RuntimeError("db")):
+            self.assertEqual(t.registry(),{})
+
+    def test_collect_passes_registry(self):
+        with patch.object(t.proxmox_ops,"collect",return_value=self.guests()),patch.object(t.arcane_ops,"collect",return_value=arcane()),\
+             patch.object(t,"registry",return_value={("1",131):("onb","unverified")}):
+            s=snapshot();s["started_at"]=int(__import__("time").time())
+            x=t.collect(s)
+        self.assertEqual(x["discovery"]["onboarded"],1)
+        self.assertEqual(x["discovery"]["discovered"],1)

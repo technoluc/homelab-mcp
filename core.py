@@ -68,6 +68,17 @@ DOCKER_SUDO_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['doc
 def docker_needs_sudo(host):
     return host in DOCKER_SUDO_HOSTS
 
+def onboarded_entry(host):
+    """A verified host from the onboarding registry (owner-approved card: guest, address, user and
+    pinned host key). Configured names always win; no sudo; None when onboarding is off."""
+    if not isinstance(host,str) or host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS:
+        return None
+    try:
+        import onboarding
+        return onboarding.usable(host)
+    except (ImportError, ValueError, sqlite3.Error, OSError):
+        return None
+
 def ssh_target(host):
     if host in NAS_HOSTS:
         return NAS_HOSTS[host]
@@ -75,11 +86,13 @@ def ssh_target(host):
         return HOSTS[host]
     if host in PVE_HOSTS:
         return PVE_HOSTS[host]
+    # Onboarded hosts are deliberately not here: file transfers, node diagnostics and workflows that
+    # validate with ssh_target stay configuration-only. They are reachable only through known_host/run.
     raise ValueError('Unknown host')
 
 def known_host(host):
-    """Any SSH target this server may address (managed hosts, QNAP, Proxmox nodes)."""
-    return host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS
+    """Any SSH target this server may address (managed hosts, QNAP, Proxmox nodes, verified onboarded hosts)."""
+    return host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS or onboarded_entry(host) is not None
 
 # Source NAS-owned profiles, not a gateway-maintained PATH. QTS 5.2 starts
 # the interactive console menu in /etc/profile when USER=admin; suppress
@@ -98,6 +111,12 @@ def ssh_command(host,args):
     if host in NAS_HOSTS:
         args=['/bin/sh','-c',QNAP_PROFILE,'qnap-profile',*args]
     command=shlex.join(args)
+    if host not in HOSTS and host not in NAS_HOSTS and host not in PVE_HOSTS:
+        entry=onboarded_entry(host)
+        if entry is None:
+            raise ValueError('Unknown host')
+        import onboarding
+        return onboarding.ssh_argv(entry,command)
     return ['ssh','-F','/dev/null','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/ssh/known_hosts','-o','IdentitiesOnly=yes','-o','ConnectTimeout=8','-i','/ssh/id_ed25519',ssh_target(host),command]
 
 def shell_for_host(host):
@@ -157,7 +176,7 @@ class ProjectedLines:
                 'projection_bytes':self.bytes,'projection_reason':self.reason}
 
 
-def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None):
+def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None):
     args=list(args)
     if host in NAS_HOSTS:
         if elevate or (args[:2]!=['sh','-c'] and args not in (['hostname'],['id'],['whoami'],['uname','-a'],['uptime'])):
@@ -168,6 +187,9 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
     elif host in PVE_HOSTS:
         if elevate: raise ValueError('Proxmox node: the SSH account is already root; do not request sudo')
         target=PVE_HOSTS[host]
+    elif (onboarded:=onboarded_entry(host)) is not None:
+        if elevate or (args and args[0]=='sudo'): raise ValueError('Onboarded host: no sudo')
+        target=onboarded['user']+'@'+onboarded['address']
     else:
         raise ValueError('Unknown host')
     script_input=None
@@ -176,6 +198,14 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
             raise ValueError('Invalid streamed shell invocation')
         script_input=args[2].encode('utf-8')
         args=shell_transport.stream_command(args[0],args[2],password_sudo=elevate and host in PASSWORD_HOSTS)
+    if input_data is not None:
+        # Data for a fixed program on stdin only (never argv, never audited). Not for scripts or the NAS.
+        if stream_script or host in NAS_HOSTS or not isinstance(input_data,(bytes,bytearray)):
+            raise ValueError('Invalid input data transport')
+        if host in PASSWORD_HOSTS and (elevate or (args and args[0]=='docker' and docker_needs_sudo(host))):
+            # A wrong sudo password would make sudo read the data as further password attempts.
+            raise ValueError('Input data needs passwordless sudo on this host')
+        script_input=bytes(input_data)
     password=None
     if elevate or (args and args[0]=='docker' and docker_needs_sudo(host)):
         if host in PASSWORD_HOSTS:
@@ -278,7 +308,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
                 try: p.stdin.close()
                 except (OSError,ValueError): pass
         writer=None
-        if stream_script:
+        if stream_script or input_data is not None:
             # Include blocked transfer time in the execution timeout.
             writer=threading.Thread(target=send_input,daemon=True)
             writer.start()
@@ -298,7 +328,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         result=data.decode('utf-8','replace')
         result=redact(result)
         if timed_out: result+='\nSSH timeout; remote outcome may be unknown'
-        delivery_failed=stream_script and write_failed and not timed_out and p.returncode==0
+        delivery_failed=(stream_script or input_data is not None) and write_failed and not timed_out and p.returncode==0
         if delivery_failed: result+='\nScript input delivery unconfirmed; inspect target before retrying'
         if read_errors: result+='\nSSH output read interrupted; stored evidence may be incomplete'
         response={'exit_code':124 if timed_out else 125 if delivery_failed else p.returncode,'output':result,'truncated':truncated}
@@ -502,6 +532,15 @@ def execute_claimed(token,row):
         elif row[2]=='proxmox_power':
             from proxmox_power import execute
             result=execute(token,json.loads(row[1]))
+        elif row[2]=='provider_secret_delivery':
+            from provider_delivery import execute
+            result=execute(token,json.loads(row[1]))
+        elif row[2]=='qga_service_action':
+            from proxmox_guest_action import execute
+            result=execute(token,json.loads(row[1]))
+        elif row[2] in ('host_onboarding','host_offboarding'):
+            from onboarding import execute
+            result=execute(token,json.loads(row[1]))
         elif row[2]=='proxmox_vm_create':
             from proxmox_provision import execute
             result=execute(token,json.loads(row[1]))
@@ -537,7 +576,7 @@ def execute_claimed(token,row):
     return status(token)
 
 @performance_ops.measured('ssh','run')
-def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None):
+def run(host, args, *, elevate=False, timeout=30, stream_script=False, projection=None, input_data=None, audit_label=None):
     # Record a start before execution; an interrupted operation remains visible.
     event=secrets.token_urlsafe(18)
     actual_elevation=elevate or (args and args[0]=='docker' and docker_needs_sudo(host))
@@ -549,7 +588,16 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
         db.execute('CREATE TABLE IF NOT EXISTS audit_details (id TEXT PRIMARY KEY, command TEXT NOT NULL)')
         db.execute('INSERT INTO audit VALUES (?,?,?,?,?,?,?)',(event,int(time.time()),host,int(bool(actual_elevation)),digest,'running',None))
         live=getattr(JOB,'live_id',None)
-        db.execute('INSERT INTO audit_details VALUES (?,?)',(event,command_preview(args,linked=bool(live))))
+        if audit_label is not None and not (isinstance(audit_label,str) and re.fullmatch(r'[a-z_]{1,32}',audit_label)):
+            raise ValueError('Invalid audit label')
+        if live:
+            preview=command_preview(args,linked=True)
+        elif audit_label is not None or input_data is not None:
+            # A write outside an approved job (owner secret entry) is never recorded as a read.
+            preview=OWNER_ENTRY_PREVIEW+(': '+audit_label if audit_label else '')+']'
+        else:
+            preview=command_preview(args,linked=False)
+        db.execute('INSERT INTO audit_details VALUES (?,?)',(event,preview))
         if live:
             # Link SSH events of an approved job to its action; others are direct fixed reads.
             db.execute('CREATE TABLE IF NOT EXISTS audit_links (id TEXT PRIMARY KEY, action_id TEXT NOT NULL)')
@@ -557,6 +605,7 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
     try:
         kwargs={'stream_script':True} if stream_script else {}
         if projection is not None: kwargs['projection']=projection
+        if input_data is not None: kwargs['input_data']=input_data  # audit keeps only the argv digest
         result=_run(host,args,elevate=elevate,timeout=timeout,**kwargs)
     except Exception:
         with transaction() as db: db.execute("UPDATE audit SET state='unknown' WHERE id=?",(event,))
@@ -566,6 +615,7 @@ def run(host, args, *, elevate=False, timeout=30, stream_script=False, projectio
     return result
 
 AUDIT_ORIGINS=('approved_action','action','direct_read_only','legacy_unknown')
+OWNER_ENTRY_PREVIEW='[owner-authorised write outside a card'
 
 def audit_recent(limit=30, origin=None, host=None, group_reads=False):
     """Recent SSH events, newest first. group_reads merges consecutive direct
@@ -614,6 +664,8 @@ def _audit_rows(limit):
             item['origin']='approved_action' if decision=='approve' else 'action'
             item['action_id']=action_id;item['action']=kind
             if decision: item['decision']={'decision':decision,'channel':channel,'decided_at':decided_at}
+        elif isinstance(item['command'],str) and item['command'].startswith(OWNER_ENTRY_PREVIEW):
+            item['origin']='owner_entry'
         else:
             item['origin']='direct_read_only'
             if item['command']=='[custom command omitted; see approved action record]':
@@ -637,6 +689,7 @@ def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, st
     import action_intent
     intent=action_intent.validate(intent)
     if host in PVE_HOSTS and elevate: raise ValueError('Proxmox node: the SSH account is already root; prepare with elevate=false (ssh_exec)')
+    if elevate and onboarded_entry(host) is not None: raise ValueError('Onboarded host: no sudo (ssh_exec only)')
     if elevate and not sudo_secret_ok(host):
         # Fail before a card exists: an approval would only end in exit 126.
         raise ValueError('sudo on '+host+' needs a password, but '+sudo_secret_name(host)+' is not configured in this deployment. '
@@ -721,6 +774,15 @@ def risk_for(action):
                 'reboot': 'onderbreking / Proxmox-gast',
                 'stop': 'hoog / Proxmox-gast hard stoppen'}.get(action.get('operation'), 'high / arbitrary shell')
     if action.get('action')=='proxmox_vm_create': return 'wijziging / nieuwe Proxmox-VM aanmaken'
+    if action.get('action')=='provider_secret_delivery':
+        from provider_delivery import risk
+        return risk(action)
+    if action.get('action')=='qga_service_action':
+        from proxmox_guest_action import risk
+        return risk(action)
+    if action.get('action') in ('host_onboarding','host_offboarding'):
+        from onboarding import risk
+        return risk(action)
     if action.get('action')=='container_remove': return 'change / remove one stopped container (irreversible)'
     if action.get('action') in ('start','stop','restart'):
         return 'change' if action['action']=='start' else 'disruptive'
@@ -1384,6 +1446,9 @@ def renew_shell(token):
         row=db.execute('SELECT host,action,container,expires,state,result FROM actions WHERE id=?',(token,)).fetchone()
         if not row or row[1]!='shell': raise ValueError('Original shell review not available')
         host,kind,raw,expires,state,result=row
+        if host not in HOSTS and host not in NAS_HOSTS and host not in PVE_HOSTS:
+            # An onboarding alias may meanwhile name another registration: prepare a new card instead.
+            raise ValueError('Renewal is only for configured hosts; prepare a new shell card')
         now=int(time.time())
         db.execute('''CREATE TABLE IF NOT EXISTS shell_renewals_v1 (
             original_id TEXT PRIMARY KEY, successor_id TEXT NOT NULL UNIQUE,
@@ -1492,6 +1557,15 @@ def pending_approval(token):
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='proxmox_power':
         from proxmox_power import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action']=='provider_secret_delivery':
+        from provider_delivery import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action']=='qga_service_action':
+        from proxmox_guest_action import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action'] in ('host_onboarding','host_offboarding'):
+        from onboarding import review
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='proxmox_vm_create':
         from proxmox_provision import review
