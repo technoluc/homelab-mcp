@@ -44,6 +44,9 @@ SAMPLE_SCRIPT = "touch /tmp/homelab-approval-test"
 # Text corrections reviewed for v0.13.1: key -> (reason, sha256 of the approved new text).
 # Any other text change, or a further edit of these texts, fails until reviewed here.
 TEXT_CHANGES_ALLOWED = {
+    "prepare_container_action": (
+        "v0.15: name the required full 64-character container ID (OpenBot acceptance: a name was refused); validation unchanged",
+        "73e3b34879162b40c7bcd25390f836c5aba4344162250db5df57765139b77602"),
     "cup_list_updates": (
         "R2.5: describe the fresh scan; drop the phantom host parameter; name the cached read",
         "1c433202a56ec5350b7a31ea955cecf6809fcfcb889ac66e71362edc32b2714d"),

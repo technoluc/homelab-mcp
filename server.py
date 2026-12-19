@@ -564,7 +564,7 @@ def card(action):
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True}, meta=UI_META)
 @performance_ops.measured('tool')
 def prepare_container_action(host:str,container:str,action:str,workflow_id:str|None=None,step_key:str|None=None)->ToolResult:
-    """Queue a start, stop or restart for local human approval. Does not execute it. Optional workflow_id and step_key bind the exact immutable host, container ID and operation; duplicates recover the existing action ID without a new card."""
+    """Queue a start, stop or restart for local human approval. Does not execute it. container must be the full 64-character container ID (from docker_containers or infra_inventory); a name or short ID is refused, so look the ID up first. Optional workflow_id and step_key bind the exact immutable host, container ID and operation; duplicates recover the existing action ID without a new card."""
     return card(prepare(host,container,action,workflow_id,step_key) if workflow_id is not None or step_key is not None else prepare(host,container,action))
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True}, meta=UI_META)
 @performance_ops.measured('tool')
