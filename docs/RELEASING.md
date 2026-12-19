@@ -36,18 +36,16 @@ boundary stays (owner reviewer on `release`, pull requests and required checks o
    ruleset, so split it: `release tags (immutable)` with rules `update` and `deletion`,
    bypass administrators only; and `release tags (create)` with rule `creation`. For the
    creation bypass choose one:
-   - **(a) recommended:** a deploy key with write access, stored only as a secret of the
-     `release` environment, bypass `{"actor_type":"DeployKey","bypass_mode":"always"}`;
-     only the approved publish job can read it, so no other workflow can create a tag.
-     (One environment-scoped key; `release.yml` then pushes the tag with it.)
-   - **(b)** the GitHub Actions integration (`{"actor_id":15368,"actor_type":"Integration",
-     "bypass_mode":"always"}`): no key, but any workflow with `contents: write` on a
-     pushed branch (also `housekeeping.yml`) could create a `v*` tag without the
-     environment approval. A squatted tag cannot release anything (images are built only
-     behind the approval, production pins digests), but it blocks that version number.
-   - **(c)** keep tag creation administrator-only and treat the git tag as cosmetic: the
-     release manifest and digest are the release identity (needs a small plan change to
-     detect "already released" from the image tag instead of the git tag).
+   - **(a) recommended, no new credential:** the GitHub Actions integration
+     (`{"actor_id":15368,"actor_type":"Integration","bypass_mode":"always"}`). `release.yml`
+     creates the tag with `GITHUB_TOKEN` only after the approved, verified publication.
+     Any workflow with `contents: write` on a pushed branch could also create a `v*` tag,
+     but it cannot publish an image behind the approval, cannot move or delete a tag, and
+     the plan job fails loudly when a release tag has no release image (squatted tag).
+   - **(b)** a deploy key stored only as a secret of the `release` environment (bypass
+     `DeployKey`): only the approved job can create tags, at the cost of one new credential.
+   - **(c)** keep tag creation administrator-only and treat the git tag as cosmetic (needs a
+     plan change to detect "already released" from the image tag).
 4. Private configuration repository: an Actions budget for `validate.yml`, or keep the
    agent-side validation in a trusted environment (step 6) as the release evidence.
 

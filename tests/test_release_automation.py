@@ -237,6 +237,11 @@ class WorkflowHardeningTests(unittest.TestCase):
         self.assertIn("group: release-plan-${{ github.event.workflow_run.head_sha || github.sha }}", t)
         self.assertIn("group: release-publish", t)
 
+    def test_a_tag_without_release_image_fails_the_plan(self):
+        t = self.text("release.yml")
+        self.assertIn("steps.plan.outputs.reason == 'already_released'", t)
+        self.assertIn('docker buildx imagetools inspect "$IMAGE:$TAG"', t)
+
     def test_actions_are_pinned_to_commits(self):
         import re
         for name in ("release.yml", "housekeeping.yml"):
