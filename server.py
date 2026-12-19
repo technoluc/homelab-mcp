@@ -76,6 +76,7 @@ async def healthz(request):
     return JSONResponse({'status':'ok'},headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 prompts.register(mcp)
 # Hide private widget callbacks from text-only clients (Codex, Claude Code, ...).
+mcp.add_middleware(client_compat.OAuthClientIdentity(auth))
 mcp.add_middleware(client_compat.AppOnlyToolFilter())
 # Packaged SDK Control Center is available by default; integrity is checked on load.
 CENTER_WIDGET_URI=None
