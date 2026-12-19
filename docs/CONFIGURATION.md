@@ -23,6 +23,15 @@ explicitly empty list. Integration
 switches and secrets (`PVE_CLUSTER_*`, `ARCANE_INVENTORY_*`, `COOLIFY_API_*`,
 `OIDC_*`, `SUDO_PASSWORD_*`) remain environment variables in v1.
 
+Central sudo password (0.16.0): `HOMELAB_SUDO_PASSWORD_DEFAULT` is used for every
+password-sudo host without its own `SUDO_PASSWORD_<ALIAS>`. Enter it with
+`coolify_app_secret_link` (never in chat) and pass it through compose like the
+other secrets. Onboarded hosts use it only when `HOMELAB_ONBOARDED_SUDO=password`
+(default off); then sudo follows the same rules as on configured hosts: every
+`sudo_exec`/elevated `ssh_exec` is a card, only the fixed read-only profile may
+elevate without one, and Docker stays refused. Every `SUDO_PASSWORD_*` value and
+the default are redacted from outputs and logs.
+
 Validate before deploying:
 
 ```
@@ -41,7 +50,7 @@ complete, commented example.
 | `instance.label_prefix` | Reverse-DNS prefix for Docker labels on routine test containers (default `io.homelab-mcp`). Changing it changes the routine-test recipe digest. |
 | `hosts.<alias>.ssh` | `user@address` used with strict known_hosts. |
 | `hosts.<alias>.role` | `coolify`, `arcane_docker_vm`, `docker` or `other` (topology label only, never authority). |
-| `hosts.<alias>.sudo` | `nopasswd` (default), `password` (needs `SUDO_PASSWORD_<ALIAS>`), `none`. |
+| `hosts.<alias>.sudo` | `nopasswd` (default), `password` (needs `SUDO_PASSWORD_<ALIAS>` or the central `HOMELAB_SUDO_PASSWORD_DEFAULT`; the per-host value wins), `none`. |
 | `hosts.<alias>.docker_requires_sudo` | Docker reads/actions on this host always elevate. |
 | `nas.<alias>` | `kind: qnap`, `ssh`, `label`, `rom_share`, `igir_root`, `read_roots` (alias → absolute path for read-only file tools). |
 | `proxmox.ssh_user` | SSH user for the nodes (default `root`; reads are fixed `pvesh get`, changes need approval). |

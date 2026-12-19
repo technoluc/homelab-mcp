@@ -23,7 +23,8 @@ LOOK = 96
 
 
 def known_secrets():
-    return tuple(filter(None,(os.getenv(name) for name in SECRET_ENV)))
+    import core
+    return tuple(filter(None,(os.getenv(name) for name in dict.fromkeys(SECRET_ENV+core.secret_env_names()))))
 
 
 class Redactor:

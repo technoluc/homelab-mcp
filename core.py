@@ -65,6 +65,27 @@ PASSWORD_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['sudo']
 # Hosts whose Docker daemon is only reachable through sudo (not the SSH user's group).
 DOCKER_SUDO_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['docker_requires_sudo']}
 
+# v0.16 Option S1 (owner decision 2026-12-19): one central sudo password, entered once through the owner
+# secret page into the app environment. A per-host SUDO_PASSWORD_<ALIAS> still wins. Onboarded hosts use
+# sudo only when HOMELAB_ONBOARDED_SUDO=password (off by default); approval follows risk unchanged.
+SUDO_DEFAULT_ENV='HOMELAB_SUDO_PASSWORD_DEFAULT'
+ONBOARDED_SUDO_ENV='HOMELAB_ONBOARDED_SUDO'
+
+def onboarded_sudo_enabled():
+    value=os.getenv(ONBOARDED_SUDO_ENV,'').strip().lower()
+    if value in ('','off','none'): return False
+    if value=='password': return True
+    raise ValueError('Invalid '+ONBOARDED_SUDO_ENV+' (use password or leave empty)')
+
+def password_sudo_host(host):
+    """Hosts whose sudo needs the stored password: configured password-sudo hosts and, when switched on,
+    verified onboarded hosts."""
+    if host in PASSWORD_HOSTS: return True
+    try:
+        return onboarded_entry(host) is not None and onboarded_sudo_enabled()
+    except ValueError:
+        return False
+
 def docker_needs_sudo(host):
     return host in DOCKER_SUDO_HOSTS
 
@@ -188,7 +209,8 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         if elevate: raise ValueError('Proxmox node: the SSH account is already root; do not request sudo')
         target=PVE_HOSTS[host]
     elif (onboarded:=onboarded_entry(host)) is not None:
-        if elevate or (args and args[0]=='sudo'): raise ValueError('Onboarded host: no sudo')
+        if (elevate or (args and args[0]=='sudo')) and not password_sudo_host(host): raise ValueError('Onboarded host: no sudo')
+        if args and args[0]=='sudo': raise ValueError('Onboarded host: request elevation, not a sudo command')
         target=onboarded['user']+'@'+onboarded['address']
     else:
         raise ValueError('Unknown host')
@@ -197,19 +219,19 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         if len(args)!=3 or args[:2]!=[shell_for_host(host),'-c']:
             raise ValueError('Invalid streamed shell invocation')
         script_input=args[2].encode('utf-8')
-        args=shell_transport.stream_command(args[0],args[2],password_sudo=elevate and host in PASSWORD_HOSTS)
+        args=shell_transport.stream_command(args[0],args[2],password_sudo=elevate and password_sudo_host(host))
     if input_data is not None:
         # Data for a fixed program on stdin only (never argv, never audited). Not for scripts or the NAS.
         if stream_script or host in NAS_HOSTS or not isinstance(input_data,(bytes,bytearray)):
             raise ValueError('Invalid input data transport')
-        if host in PASSWORD_HOSTS and (elevate or (args and args[0]=='docker' and docker_needs_sudo(host))):
+        if password_sudo_host(host) and (elevate or (args and args[0]=='docker' and docker_needs_sudo(host))):
             # A wrong sudo password would make sudo read the data as further password attempts.
             raise ValueError('Input data needs passwordless sudo on this host')
         script_input=bytes(input_data)
     password=None
     if elevate or (args and args[0]=='docker' and docker_needs_sudo(host)):
-        if host in PASSWORD_HOSTS:
-            password=os.getenv(sudo_secret_name(host))
+        if password_sudo_host(host):
+            password=sudo_password(host)
             if not sudo_secret_ok(host):
                 return {'exit_code':126,'output':'Valid sudo secret not configured'}
             if not stream_script:
@@ -678,10 +700,19 @@ def _audit_rows(limit):
 def sudo_secret_name(host):
     return 'SUDO_PASSWORD_'+host.upper().replace('-','_')
 
+def sudo_password(host):
+    """The per-host secret, else the central default (S1). Never returned to a tool."""
+    return os.getenv(sudo_secret_name(host)) or os.getenv(SUDO_DEFAULT_ENV) or None
+
+def sudo_secret_source(host):
+    if not password_sudo_host(host): return 'not_needed'
+    if os.getenv(sudo_secret_name(host)): return 'host'
+    return 'default' if os.getenv(SUDO_DEFAULT_ENV) else 'missing'
+
 def sudo_secret_ok(host):
     """Password-sudo hosts need their runtime secret; never returns the value."""
-    if host not in PASSWORD_HOSTS: return True
-    password=os.getenv(sudo_secret_name(host))
+    if not password_sudo_host(host): return True
+    password=sudo_password(host)
     return bool(password) and len(password.encode())<=4096 and '\n' not in password and '\r' not in password
 
 def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, step_key=None, intent=None):
@@ -689,10 +720,11 @@ def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, st
     import action_intent
     intent=action_intent.validate(intent)
     if host in PVE_HOSTS and elevate: raise ValueError('Proxmox node: the SSH account is already root; prepare with elevate=false (ssh_exec)')
-    if elevate and onboarded_entry(host) is not None: raise ValueError('Onboarded host: no sudo (ssh_exec only)')
+    if elevate and onboarded_entry(host) is not None and not password_sudo_host(host):
+        raise ValueError('Onboarded host: no sudo (ssh_exec only; the owner can enable '+ONBOARDED_SUDO_ENV+'=password)')
     if elevate and not sudo_secret_ok(host):
         # Fail before a card exists: an approval would only end in exit 126.
-        raise ValueError('sudo on '+host+' needs a password, but '+sudo_secret_name(host)+' is not configured in this deployment. '
+        raise ValueError('sudo on '+host+' needs a password, but neither '+sudo_secret_name(host)+' nor '+SUDO_DEFAULT_ENV+' is configured in this deployment. '
                          'The owner can set it as a secret environment variable of this app, or use a non-sudo approach. Nothing was prepared.')
     if host in NAS_HOSTS and elevate: raise ValueError('QNAP admin: sudo is not supported; use approved POSIX sh')
     evidence=shell_transport.describe(script)
@@ -1136,8 +1168,14 @@ def _inbox_row_evidence(db,token,now):
             "report_state":report}
 
 
+def secret_env_names():
+    """Every environment variable holding a server secret: the fixed names, every SUDO_PASSWORD_* (one per
+    configured password-sudo host, whatever its alias) and the central default."""
+    fixed=('OIDC_CLIENT_SECRET','MCP_JWT_SIGNING_KEY','COOLIFY_API_TOKEN',SUDO_DEFAULT_ENV)
+    return fixed+tuple(sorted(n for n in os.environ if n.startswith('SUDO_PASSWORD_')))
+
 def redact(value):
-    for name in ('SUDO_PASSWORD_PAAS_1','SUDO_PASSWORD_NODE_A','OIDC_CLIENT_SECRET','MCP_JWT_SIGNING_KEY','COOLIFY_API_TOKEN'):
+    for name in secret_env_names():
         secret=os.getenv(name)
         if secret: value=value.replace(secret,'[REDACTED]')
     value=re.sub(r'(?i)(\b(?:password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*)[^\r\n]+',r'\1[REDACTED]',value)

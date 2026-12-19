@@ -70,3 +70,25 @@ class InputDataTransportTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class CentralSudoPasswordTests(unittest.TestCase):
+    """v0.16 Option S1: per-host secret wins, central default otherwise; every value is redacted."""
+    def test_per_host_wins_then_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(core.sudo_secret_ok('node-a'))
+            self.assertEqual(core.sudo_secret_source('node-a'), 'missing')
+        with patch.dict(os.environ, {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic'}, clear=True):
+            self.assertTrue(core.sudo_secret_ok('node-a'))
+            self.assertEqual((core.sudo_password('node-a'), core.sudo_secret_source('node-a')), ('central-synthetic', 'default'))
+        with patch.dict(os.environ, {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic', 'SUDO_PASSWORD_NODE_A': 'host-synthetic'}, clear=True):
+            self.assertEqual((core.sudo_password('node-a'), core.sudo_secret_source('node-a')), ('host-synthetic', 'host'))
+        self.assertEqual(core.sudo_secret_source('node-b'), 'not_needed')
+
+    def test_every_sudo_secret_is_redacted(self):
+        import output_store
+        env = {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic', 'SUDO_PASSWORD_ANY_OTHER_ALIAS': 'other-synthetic'}
+        with patch.dict(os.environ, env):
+            out = core.redact('a central-synthetic b other-synthetic c')
+            self.assertNotIn('synthetic', out)
+            self.assertTrue({'central-synthetic', 'other-synthetic'} <= set(output_store.known_secrets()))
