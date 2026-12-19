@@ -4,8 +4,9 @@
 # approval in the protected "release" environment (required reviewer: the owner), builds
 # the image and verifies the published digest against the commit. The verified image
 # vX.Y.Z and the release manifest are the release record; the automation creates no git
-# tag (v* tag creation stays administrator-only, no extra credential). An administrator
-# may still push a v*.*.* tag: that run verifies the existing image and never rebuilds it.
+# tag (v* tag creation stays administrator-only, no extra credential). `github_release`
+# then drafts the GitHub Release for the exact commit; publishing that draft (owner) creates
+# the tag, and that tag run only verifies the existing image: no build, no second approval.
 # The deployment pins the resulting digest in the private configuration repository.
 name: release
 on:
@@ -65,7 +66,7 @@ jobs:
           if [ "$EVENT" = push ]; then extra="--tag-ref $TAG_REF"; else extra=""; fi
           # The release record is the verified image vX.Y.Z (the automation creates no git tags).
           version=$(git show "$SHA:plugin.json" | python3 -c 'import json,re,sys; v=json.load(sys.stdin).get("version",""); print(v if isinstance(v,str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",v) else "")')
-          if [ "$EVENT" = workflow_run ] && [ -n "$version" ]; then
+          if [ -n "$version" ]; then
             out=$(python3 scripts/registry_state.py "$IMAGE:v$version")
             state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
             revision=$(printf '%s\n' "$out" | sed -n 's/^revision=//p')
@@ -115,6 +116,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
     env:
       SHA: ${{ needs.plan.outputs.sha }}
       TAG: ${{ needs.plan.outputs.tag }}
@@ -197,7 +200,7 @@ jobs:
           print(json.dumps({"version": os.environ["VERSION"], "tag": os.environ["TAG"], "commit": os.environ["SHA"],
                             "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
                             "platforms": v["platforms"], "verification": "passed",
-                            "git_tag": "not created by the automation (v* tag creation stays administrator-only); the image tag and this manifest are the release record",
+                            "git_tag": "created by the owner when publishing the draft GitHub Release (v* tag creation stays administrator-only); the image tag and this manifest are the release record",
                             "run": os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]},
                            indent=2, sort_keys=True))
           EOF
@@ -209,3 +212,43 @@ jobs:
           name: release-manifest
           path: release-manifest.json
           if-no-files-found: error
+
+  # GitHub Release history next to the image: a DRAFT release with notes for the exact, verified
+  # commit. GITHUB_TOKEN cannot create v* tags (tag creation stays administrator-only), and a draft
+  # creates no tag. The owner publishes the draft (one click); GitHub then creates the tag at the
+  # commit as the owner, and that tag run only verifies the existing image (no build, no approval).
+  github_release:
+    needs: [plan, publish]
+    if: needs.plan.outputs.action == 'release' && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
+        run: |
+          set -eu
+          if gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' | grep -qxF "$TAG"; then
+            echo "A GitHub Release for $TAG already exists; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 scripts/release_notes.py --version "$VERSION" --commit "$SHA" --digest "$DIGEST" --image "$IMAGE" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$RUNNER_TEMP/notes.md"
+          python3 - "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/release.json" <<'EOF'
+          import json, os, sys
+          print(json.dumps({"tag_name": os.environ["TAG"], "target_commitish": os.environ["SHA"],
+                            "name": "Homelab MCP " + os.environ["TAG"], "body": open(sys.argv[1]).read(),
+                            "draft": True, "prerelease": False, "make_latest": "true"}))
+          EOF
+          url=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url)
+          echo "Draft GitHub Release for $TAG at $SHA: $url (publish it to create the tag; that run only verifies)." >> "$GITHUB_STEP_SUMMARY"

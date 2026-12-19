@@ -107,6 +107,54 @@ def images(sha=A):
     return {"linux/amd64": cfg, "linux/arm64": cfg}
 
 
+class OwnerTagRunTests(unittest.TestCase):
+    """Publishing the draft GitHub Release creates the tag as the owner: that run only verifies."""
+
+    def tag_plan(self, image, tags=None):
+        return plan(event="push", tag_ref="v0.13.2", tags=tags or {"v0.13.2": A, "v0.13.1": B}, image=image)
+
+    def test_existing_verified_image_is_skipped_without_publication(self):
+        self.assertEqual(self.tag_plan({"state": "present", "revision": A}),
+                         {"action": "skip", "reason": "already_released", "tag": "v0.13.2"})
+
+    def test_image_of_another_commit_or_unclear_lookup_is_refused(self):
+        self.assertEqual(self.tag_plan({"state": "present", "revision": C})["reason"], "tag_and_image_disagree")
+        self.assertEqual(self.tag_plan({"state": "present", "revision": None})["reason"], "tag_and_image_disagree")
+        self.assertEqual(self.tag_plan({"state": "uncertain", "revision": None})["reason"], "registry_uncertain")
+
+    def test_manual_tag_without_image_still_publishes_behind_the_approval(self):
+        self.assertEqual(self.tag_plan({"state": "absent", "revision": None})["action"], "release")
+        self.assertEqual(self.tag_plan(None)["action"], "release")
+
+    def test_tag_rules_still_come_first(self):
+        self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags={"v0.13.2": C},
+                              image={"state": "present", "revision": A})["reason"], "tag_not_at_commit")
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    CHANGELOG = "# Changelog\n\n## 0.13.3\n\nNew thing.\n\n## 0.13.2\n\nOld thing.\n"
+    DIG = "sha256:" + "a" * 64
+
+    def test_section_and_record(self):
+        import release_notes as rn
+        text = rn.notes(version="0.13.3", commit=A, digest=self.DIG, image="ghcr.io/example/homelab-mcp",
+                        run_url="https://github.com/example/homelab-mcp/actions/runs/1", changelog=self.CHANGELOG)
+        self.assertIn("New thing.", text)
+        self.assertNotIn("Old thing.", text)
+        self.assertIn("`" + A + "`", text)
+        self.assertIn("ghcr.io/example/homelab-mcp@" + self.DIG, text)
+
+    def test_refuses_bad_input(self):
+        import release_notes as rn
+        good = dict(version="0.13.3", commit=A, digest=self.DIG, image="ghcr.io/example/homelab-mcp", run_url="",
+                    changelog=self.CHANGELOG)
+        for key, bad in (("version", "1.2"), ("commit", "abc"), ("digest", "sha256:xyz"), ("image", "docker.io/x/y"),
+                         ("run_url", "https://evil.example/runs/1"), ("version", "9.9.9")):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    rn.notes(**{**good, key: bad})
+
+
 class RegistryStateTests(unittest.TestCase):
     """An unclear registry lookup must never look like "absent" (that would rebuild and overwrite)."""
     D = "sha256:" + "d" * 64
@@ -263,6 +311,25 @@ class ProbeHousekeepingTests(unittest.TestCase):
 
 
 class WorkflowHardeningTests(unittest.TestCase):
+    def test_draft_release_job_is_separate_least_privilege_and_creates_no_tag(self):
+        t = (self.ROOT / ".github/workflows/release.yml").read_text()
+        job = t[t.index("  github_release:"):]
+        self.assertIn("needs: [plan, publish]", job)
+        self.assertIn("needs.publish.result == 'success'", job)
+        self.assertIn("contents: write", job)
+        self.assertNotIn("environment:", job)  # no second approval
+        self.assertNotIn("packages:", job)
+        self.assertIn('"draft": True', job)
+        self.assertNotIn("git/refs", t)
+        import re
+        self.assertIsNone(re.search(r"^\s*git (push|tag)\b", t, re.M))
+        # The protected publish job keeps read-only contents.
+        pub = t[t.index("  publish:"):t.index("  github_release:")]
+        self.assertIn("contents: read", pub)
+        self.assertNotIn("contents: write", pub)
+        # The plan reads the image for tag runs too, so an owner tag never asks for a second approval.
+        self.assertIn('if [ -n "$version" ]; then', t)
+
     """Review C1/M1/M3/M4/L1: properties of the workflow files themselves."""
     ROOT = Path(__file__).resolve().parent.parent
 
