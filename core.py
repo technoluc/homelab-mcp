@@ -1209,6 +1209,31 @@ def job_status(token):
             response['output_store_error']='stored_output_unavailable'
     return response
 
+JOB_DETAIL=('full','compact')
+
+def compact_job(response):
+    """v0.15 E3: same evidence without repeated or bookkeeping payload. Never drops state, stage,
+    result, report, expiry or details. Omissions are named so a client can ask for detail='full'."""
+    out=dict(response);omitted=[]
+    runs=out.pop('output_runs',None)
+    if runs:
+        out['output_runs_count']=len(runs)
+        out['last_output_run']={k:runs[-1].get(k) for k in ('run_id','state','available_bytes')}
+        omitted.append('output_runs')
+    result=out.get('result')
+    logs=out.get('logs')
+    if logs and isinstance(result,dict) and isinstance(result.get('output'),str) and logs.strip() and logs.strip() in result['output']:
+        out.pop('logs');omitted.append('logs_same_as_result_output')
+    sched=out.get('scheduler')
+    if isinstance(sched,dict) and 'coverage' in sched:
+        out['scheduler']={k:v for k,v in sched.items() if k!='coverage'};omitted.append('scheduler.coverage')
+    out['detail']={'level':'compact','omitted':omitted,'full':"call again with detail='full'"}
+    return out
+
+def project_job(response,detail='full'):
+    if detail not in JOB_DETAIL: raise ValueError("detail must be 'full' or 'compact'")
+    return response if detail=='full' else compact_job(response)
+
 # Report bookkeeping is separate from the immutable action and execution result.
 # A reserved request is NOT evidence that a message was actually sent/delivered.
 REPORT_RETRY_SECONDS=60

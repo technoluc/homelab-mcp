@@ -232,6 +232,21 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
             for bad in (0, 51, -1):
                 with self.subTest(timeout=bad), self.assertRaises(Exception):
                     await client.call_tool("job_wait", {"action_id": token, "timeout": bad})
+            # v0.15 E3: detail defaults to full (unchanged); compact keeps state, stage, result, report and wait.
+            progress_default = (await client.call_tool("job_progress", {"action_id": token})).structured_content
+            progress_full = (await client.call_tool("job_progress", {"action_id": token, "detail": "full"})).structured_content
+            self.assertNotIn("detail", progress_default)
+            self.assertEqual(progress_default.keys(), progress_full.keys())
+            compact = (await client.call_tool("job_progress", {"action_id": token, "detail": "compact"})).structured_content
+            for key in ("state", "stage", "result", "report", "details", "expires"):
+                self.assertEqual(compact[key], progress_default[key], key)
+            self.assertEqual(compact["detail"]["level"], "compact")
+            waited_compact = (await client.call_tool("job_wait", {"action_id": token, "timeout": 5, "detail": "compact"})).structured_content
+            self.assertTrue(waited_compact["wait"]["terminal"])
+            self.assertEqual(waited_compact["detail"]["level"], "compact")
+            for tool in ("job_wait", "job_progress"):
+                with self.subTest(detail_tool=tool), self.assertRaises(Exception):
+                    await client.call_tool(tool, {"action_id": token, "timeout": 5, "detail": "raw"} if tool == "job_wait" else {"action_id": token, "detail": "raw"})
 
     async def test_prompts_reference_only_public_tools_for_every_client(self):
         import re

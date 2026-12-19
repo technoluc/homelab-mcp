@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.0
+
+Efficiency & Intelligence. One additive tool and two optional parameters; no existing tool name, annotation, visibility, risk class or approval route changed. Details and measurements: `docs/design/v0.15-efficiency.md`.
+
+- `homelab_overview` (E4): one compact read-only status from the stored snapshot and the job ledger (no SSH, no card); replaces five status calls.
+- `job_progress` and `job_wait` accept `detail='full'|'compact'` (E3, default `full` = unchanged). Compact keeps state, stage, result, report and details, and reduces the output run list to a count and the last run, leaves out logs repeated in `result.output` and drops scheduler coverage; about 50 % fewer bytes per call on the synthetic benchmark. The tool catalog hash changes because of the two optional properties.
+- Bounded parallel reads in `server_status`, `coolify_service_status` and `infra_refresh` (E2a–c, same results as sequential), and a worker wake-up right after an approved job is queued (E2d).
+- `prepare_container_action` names the required full 64-character container ID.
+- Behaviour contract: a reviewed optional input parameter (`param:<tool>.<name>`, with a default) is the only accepted input-schema change.
+- E5 (widget polling, report latency) assessed: not built without a measured need.
+
 ## 0.13.3
 
 OpenBot follow-up. No tool, schema, annotation, visibility, risk or approval-routing change.

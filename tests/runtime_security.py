@@ -377,6 +377,10 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     def schema_of(tool):
                         return getattr(tool, "input_schema", None) or tool.inputSchema
                     self.assertIn("last_seen_state", schema_of(tools["job_wait"])["properties"])
+                    for name in ("job_wait", "job_progress"):
+                        prop = schema_of(tools[name])["properties"]["detail"]
+                        self.assertEqual(prop["default"], "full")
+                        self.assertNotIn("detail", schema_of(tools[name]).get("required", []))
                     self.assertEqual(schema_of(tools["job_wait"])["properties"]["timeout"]["maximum"], 50)
                     for n in ("infra_inventory", "infra_dependencies", "infra_impact"):
                         self.assertEqual(schema_of(tools[n])["properties"]["limit"]["maximum"], 50)

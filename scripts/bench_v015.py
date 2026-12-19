@@ -10,6 +10,9 @@ What it measures, and what it does not:
   E2 mechanism. It is NOT a live latency gain: real reads vary, share one SSH host
   and contend for the job database. Live acceptance stays ``performance_summary``
   before/after on one deployment (docs/design/v0.15-efficiency.md, E2).
+* ``jobs``: bytes of ``job_progress`` and ``job_wait`` results for a synthetic finished
+  job (log tail repeated in ``result.output``, three output runs), ``detail='full'``
+  versus ``'compact'`` (E3). Shape-only: live jobs differ in size.
 * ``catalog``: bytes of the model-visible tool catalog (names, descriptions,
   input/output schemas, annotations) as served to a text client, the E3 baseline.
 
@@ -121,6 +124,38 @@ async def bench_catalog(server):
             'largest_description_plus_input_schema': [{'tool': n, 'bytes': b} for b, n in largest]}
 
 
+def synthetic_job(lines):
+    """A finished routine job shaped like core.job_status: bounded log tail repeated in result.output,
+    three stored output runs. Fictional values only."""
+    log = ''.join(f'synthetic step {i}: ok\n' for i in range(lines))
+    run = lambda i: {'run_id': f'run{i:029d}', 'job_id': 'J' * 32, 'state': 'complete', 'started': 1700000000 + i,
+                     'finished': 1700000010 + i, 'stored_bytes': len(log), 'available_bytes': len(log), 'sanitized': True,
+                     'format': 'utf8_text', 'streams': 'stdout_stderr_merged', 'truncated': False}
+    return {'id': 'J' * 32, 'host': 'node-a', 'action': 'routine_volume_backup', 'state': 'succeeded', 'stage': 'succeeded',
+            'details': {'authorization': {'basis': 'routine_policy'}}, 'logs': log, 'updated': 1700000020,
+            'result': {'exit_code': 0, 'output': log, 'truncated': False}, 'expires': 1700003600,
+            'report': {'state': 'not_requested', 'automatic': {'applies': False, 'reason': 'job_wait_path'}},
+            'output_runs': [run(i) for i in range(3)]}
+
+
+async def bench_jobs(server, lines):
+    """E3: bytes of job_progress / job_wait results, detail full versus compact, through the real tool path."""
+    from fastmcp import Client
+    from mcp.types import Implementation
+    job = synthetic_job(lines)
+    out = {}
+    with patch.object(server, 'job_status', return_value=job):
+        async with Client(server.mcp, client_info=Implementation(name='claude-code', version='0.0.0-bench')) as client:
+            for tool, extra in (('job_progress', {}), ('job_wait', {'timeout': 1})):
+                sizes = {}
+                for detail in ('full', 'compact'):
+                    r = await client.call_tool(tool, {'action_id': job['id'], 'detail': detail, **extra})
+                    sizes[detail] = len(json.dumps(r.structured_content, sort_keys=True, separators=(',', ':')).encode())
+                sizes['reduction_pct'] = round(100 * (1 - sizes['compact'] / sizes['full']), 1)
+                out[tool] = sizes
+    return {'log_lines': lines, **out}
+
+
 async def main(args):
     for k, v in SYNTHETIC_ENV.items():
         os.environ.setdefault(k, v)
@@ -137,6 +172,8 @@ async def main(args):
         report['reads'] = await bench_reads(server, args.latency_ms, args.iterations)
     if 'catalog' in args.only:
         report['catalog'] = await bench_catalog(server)
+    if 'jobs' in args.only:
+        report['jobs'] = [await bench_jobs(server, n) for n in (5, 50, 200)]
     text = json.dumps(report, indent=2)
     print(text)
     if args.json:
@@ -149,7 +186,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--latency-ms', type=float, default=200.0)
     ap.add_argument('--iterations', type=int, default=15)
-    ap.add_argument('--only', nargs='+', choices=('reads', 'catalog'), default=['reads', 'catalog'])
+    ap.add_argument('--only', nargs='+', choices=('reads', 'catalog', 'jobs'), default=['reads', 'catalog', 'jobs'])
     ap.add_argument('--json')
     a = ap.parse_args()
     if a.iterations < 1 or a.latency_ms < 0:

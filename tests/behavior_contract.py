@@ -69,13 +69,39 @@ TEXT_CHANGES_ALLOWED = {
 
 
 # Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>",
-# "client_profile:<field>" -> reason. Anything added without an entry fails, so nothing is added silently.
+# "client_profile:<field>", "param:<tool>.<property>" (optional input property with a default) -> reason. Anything added without an entry fails, so nothing is added silently.
 # Existing client_profile fields are still compared exactly.
 ADDITIONS_ALLOWED = {
     "tool:homelab_overview": "v0.15 E4: one compact read-only status from the stored snapshot and job ledger (no SSH, no card); replaces five status calls",
     "client_profile:oauth_client": "0.13.3: OAuth registration label (openbot/chatgpt/claude/loopback/other/unknown); presentation only",
     "client_profile:oauth_client_basis": "0.13.3: fixed basis 'oauth_registration' for oauth_client",
+    "param:job_progress.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
+    "param:job_wait.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
 }
+
+
+def _input_schema_ok(name, golden_schema, current_schema):
+    """Equal, or equal after removing reviewed optional properties ("param:<tool>.<name>").
+
+    An addition passes only if it is listed, optional (never in "required"), has a default,
+    and every golden property, the required list and all other keys stay exactly as they were."""
+    if golden_schema == current_schema:
+        return True
+    if not isinstance(golden_schema, dict) or not isinstance(current_schema, dict):
+        return False
+    gprops, cprops = golden_schema.get("properties") or {}, current_schema.get("properties") or {}
+    added = set(cprops) - set(gprops)
+    if not added or set(gprops) - set(cprops):
+        return False
+    for prop in added:
+        if f"param:{name}.{prop}" not in ADDITIONS_ALLOWED:
+            return False
+        if prop in (current_schema.get("required") or []) or "default" not in cprops[prop]:
+            return False
+    stripped = dict(current_schema, properties={k: v for k, v in cprops.items() if k not in added})
+    if "properties" not in golden_schema and not stripped["properties"]:
+        stripped.pop("properties")
+    return stripped == golden_schema
 
 
 def _text_ok(key, golden_text, current_text):
@@ -240,6 +266,8 @@ def compare(golden, current):
     for name in sorted(set(gdefs) & set(cdefs)):
         g, c = gdefs[name], cdefs[name]
         for field in ("title", "inputSchema", "outputSchema", "annotations", "meta"):
+            if field == "inputSchema" and _input_schema_ok(name, g.get(field), c.get(field)):
+                continue
             if g.get(field) != c.get(field):
                 problems.append(f"tool {name}: {field} changed")
         if not _text_ok(name, g.get("description", ""), c.get("description", "")):
