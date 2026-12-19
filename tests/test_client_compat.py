@@ -159,7 +159,8 @@ class OAuthRegistrationIdentityTests(unittest.TestCase):
                 ("uuid-1", ("http://127.0.0.1:28417/mcp-auth",), "openbot"),
                 ("uuid-2", ("http://localhost:9/mcp-auth", "http://127.0.0.1:9/mcp-auth"), "openbot"),
                 ("uuid-3", ("http://localhost:33418/callback",), "loopback"),
-                ("uuid-4", ("http://127.0.0.1:9/mcp-auth", "http://127.0.0.1:9/callback"), "loopback"),
+                ("uuid-4", ("http://127.0.0.1:9/mcp-auth", "http://127.0.0.1:9/callback"), "openbot"),
+                ("uuid-4b", ("http://localhost:9/callback", "http://127.0.0.1:9/callback"), "loopback"),
                 ("uuid-5", ("https://chatgpt.com/connector_platform_oauth_redirect",), "chatgpt"),
                 ("uuid-6", ("https://attacker.example/mcp-auth",), "other"),
                 ("uuid-7", ("http://192.0.2.1/mcp-auth",), "other"),
@@ -181,6 +182,7 @@ class OAuthRegistrationIdentityTests(unittest.TestCase):
         self.assertTrue(openbot["approval"].startswith(base["approval"]))
         self.assertIn("do not end your turn", openbot["approval"])
         self.assertIn("call job_wait now", openbot["approval"])
+        self.assertIn("complete approval_url as plain text", openbot["approval"])
         self.assertNotIn("END YOUR TURN", openbot["approval"])
         for key in ("approval_primary", "approval_channels", "report_default", "client_profile"):
             self.assertEqual(openbot[key], base[key], key)

@@ -88,7 +88,99 @@ class FixedTLSConnection(http.client.HTTPSConnection):
 SSH_GET=(re.compile(r"/api2/json/cluster/status\Z"),re.compile(r"/api2/json/cluster/resources\?type=vm\Z"),
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:status|rrddata\?timeframe=hour&cf=AVERAGE)\Z"),
          re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/(?:config(?:\?current=1)?|status/current)\Z"),
-         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/tasks/UPID%3A[A-Za-z0-9%._@!-]{1,240}/status\Z"))
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/tasks/UPID%3A[A-Za-z0-9%._@!-]{1,240}/status\Z"),
+         # QEMU guest agent: fixed read-only endpoints only (no file-read, exec or user list).
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/(?:info|get-osinfo|get-host-name|network-get-interfaces|get-fsinfo|get-time|get-timezone|get-vcpus)\Z"),
+         # Status of a fixed diagnostic profile started by qga_exec_args (read-only poll).
+         re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/qemu/[0-9]{3,9}/agent/exec-status\?pid=[0-9]{1,9}\Z"))
+# QEMU guest agent exec: only these exact read-only argv shapes (NUL-joined), composed by
+# proxmox_guest. No shell, no options or paths from callers; scalars are pre-validated there.
+_UNIT=r"[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.(?:service|socket|timer)"
+QGA_EXEC=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
+    r"systemctl --failed --no-legend --plain --no-pager",
+    r"systemctl show "+_UNIT+r" -p ActiveState,SubState,Result,ExecMainStatus,NRestarts --no-pager",
+    r"systemctl is-active "+_UNIT,
+    r"ss -Hltnu",
+    r"cat /proc/loadavg /proc/meminfo",
+    r"journalctl -u "+_UNIT+r" -n (?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200) -o short-iso --no-pager",
+    r"cat /etc/ssh/ssh_host_ed25519_key\.pub",
+    r"cat /etc/ssh/ssh_host_ed25519_key\.pub /proc/sys/kernel/random/boot_id",
+    r"ss -Htn state established"))
+# Card-bound guest actions (proxmox_guest_action). Only qga_action builds these; qga_exec
+# and the read-only diagnostic profiles can never produce them.
+QGA_ACTION=tuple(re.compile(x.replace(" ","\x00")+r"\Z") for x in (
+    r"systemctl restart (?!qemu-g)[A-Za-z0-9@_][A-Za-z0-9@._-]{0,127}\.service",))
+# Onboarding (onboarding.py): fixed scripts, one validated user name, the key line or tag on stdin.
+ONBOARD_USER=r"(?!root\Z)[a-z_][a-z0-9_-]{0,31}"
+# Root only resolves the user and refuses uid 0; every file operation runs as that user
+# (runuser), so a symlinked or swapped ~/.ssh can only ever touch the user's own files.
+ONBOARD_INSTALL=r"""set -eu
+u=$1
+e=$(getent passwd "$u") || { echo NO_USER; exit 3; }
+uid=$(printf %s "$e" | cut -d: -f3); h=$(printf %s "$e" | cut -d: -f6)
+if [ -z "$uid" ] || [ "$uid" = 0 ] || [ -z "$h" ] || [ ! -d "$h" ]; then echo NO_USER; exit 3; fi
+IFS= read -r line
+case $line in "restrict ssh-ed25519 "*" homelab-mcp-onboard:"*) ;; *) echo BAD_KEY; exit 3;; esac
+exec runuser -u "$u" -- sh -c 'set -eu; umask 077; d=$1/.ssh; f=$d/authorized_keys
+if [ -L "$d" ] || [ -L "$f" ]; then echo UNSAFE; exit 3; fi
+[ -d "$d" ] || mkdir "$d"; chmod 700 "$d"
+[ -e "$f" ] || : > "$f"; chmod 600 "$f"
+grep -qxF -- "$2" "$f" || printf "%s\n" "$2" >> "$f"
+echo INSTALLED' sh "$h" "$line"
+"""
+ONBOARD_REVOKE=r"""set -eu
+u=$1
+e=$(getent passwd "$u") || { echo NO_USER; exit 3; }
+uid=$(printf %s "$e" | cut -d: -f3); h=$(printf %s "$e" | cut -d: -f6)
+if [ -z "$uid" ] || [ "$uid" = 0 ] || [ -z "$h" ]; then echo NO_USER; exit 3; fi
+IFS= read -r tag
+case $tag in homelab-mcp-onboard:*) ;; *) echo BAD_TAG; exit 3;; esac
+exec runuser -u "$u" -- sh -c 'set -eu; umask 077; f=$1/.ssh/authorized_keys
+if [ -L "$1/.ssh" ] || [ -L "$f" ] || [ ! -f "$f" ]; then echo ABSENT; exit 0; fi
+t=$(mktemp "$f.mcp.XXXXXX")
+grep -vF -- "$2" "$f" > "$t" || true
+chmod 600 "$t"; mv -f "$t" "$f"
+echo REMOVED' sh "$h" "$tag"
+"""
+QGA_ONBOARD=tuple(re.compile("sh\x00-c\x00"+re.escape(x)+"\x00sh\x00"+ONBOARD_USER+r"\Z") for x in (ONBOARD_INSTALL,ONBOARD_REVOKE))
+_INPUT=re.compile(r"(?:restrict ssh-ed25519 [A-Za-z0-9+/=]{16,128} homelab-mcp-onboard:[A-Za-z0-9_-]{16,64}|homelab-mcp-onboard:[A-Za-z0-9_-]{16,64})\n\Z")
+_NODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
+
+class _Argv(list):
+    """An argv built by pvesh_args or qga_exec_args; _pvesh runs nothing else."""
+
+class _ActionArgv(_Argv):
+    """A guest exec argv built by qga_exec_args(action=True) for an approved card."""
+
+def _allowed_pvesh(args):
+    if not isinstance(args,_Argv): return False
+    if args[1:2]==["create"] and args[2].endswith("/agent/exec"):
+        # Re-derive the exec form from its parts so a mutated argv cannot pass.
+        m=re.fullmatch(r"/nodes/([^/]+)/qemu/([0-9]{3,9})/agent/exec",args[2])
+        data=args[-3] if len(args)>=8 and args[-4]=="--input-data" else None
+        cmd=args[3:-4] if data is not None else args[3:-2]
+        if not m or len(cmd)%2 or any(cmd[i]!="--command" for i in range(0,len(cmd),2)): return False
+        try: return list(args)==qga_exec_args(m.group(1),int(m.group(2)),cmd[1::2],action=isinstance(args,_ActionArgv),input_data=data)
+        except ValueError: return False
+    return len(args)>=5 and args[0]=="pvesh" and args[1] in ("get","create") and args[-2:]==["--output-format","json"]
+
+def qga_exec_args(node,vmid,argv,action=False,input_data=None):
+    """pvesh call that starts one allowlisted guest-agent command; anything else is refused.
+    action=True (only qga_action) allows exactly the QGA_ACTION/QGA_ONBOARD shapes instead of the
+    read-only ones; only the onboarding scripts take input_data (a public key line or a tag)."""
+    if not isinstance(node,str) or not _NODE.match(node) or type(vmid) is not int or not 100<=vmid<=999999999:
+        raise ValueError("unsupported_exec_target")
+    if not isinstance(argv,list) or not argv or not all(isinstance(a,str) and a and "\x00" not in a for a in argv):
+        raise ValueError("unsupported_exec_profile")
+    joined="\x00".join(argv)
+    if action is not True: ok=input_data is None and any(r.match(joined) for r in QGA_EXEC)
+    elif input_data is None: ok=any(r.match(joined) for r in QGA_ACTION)
+    else: ok=isinstance(input_data,str) and bool(_INPUT.fullmatch(input_data)) and any(r.match(joined) for r in QGA_ONBOARD)
+    if not ok: raise ValueError("unsupported_exec_profile")
+    args=["pvesh","create","/nodes/"+node+"/qemu/"+str(vmid)+"/agent/exec"]
+    for a in argv: args+=["--command",a]
+    if input_data is not None: args+=["--input-data",input_data]
+    return (_ActionArgv if action is True else _Argv)(args+["--output-format","json"])
 SSH_POST=re.compile(r"/api2/json/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}/(?:qemu|lxc)/[0-9]{3,9}/status/(?:start|shutdown|reboot|stop)\Z")
 QUERY={"type=vm":["--type","vm"],"current=1":["--current","1"],"timeframe=hour&cf=AVERAGE":["--timeframe","hour","--cf","AVERAGE"]}
 
@@ -99,18 +191,46 @@ def pvesh_args(method,path):
     elif method=="POST" and SSH_POST.fullmatch(path): verb="create"
     else: raise ValueError("unsupported_read_path")
     route,_,query=path[len("/api2/json"):].partition("?")
-    extra=QUERY[query] if query else []
-    return ["pvesh",verb,unquote(route),*extra,"--output-format","json"]
+    pid=re.fullmatch(r"pid=([0-9]{1,9})",query)
+    extra=["--pid",pid.group(1)] if pid and route.endswith("/agent/exec-status") else QUERY[query] if query else []
+    return _Argv(["pvesh",verb,unquote(route),*extra,"--output-format","json"])
 
 @performance_ops.measured('api','proxmox_ssh')
 def ssh_request(c,method,path):
     """Same result shape as the API transport, over root SSH and pvesh on a cluster node."""
+    return _pvesh(c,pvesh_args(method,path))
+
+@performance_ops.measured('api','proxmox_ssh')
+def qga_exec(c,node,vmid,argv):
+    """Start one allowlisted guest-agent command (see QGA_EXEC)."""
+    # Never fail over: a dropped connection after the start may leave the command running,
+    # and a second node would start it again. Ambiguous outcomes are reported as unknown.
+    return _pvesh(c,qga_exec_args(node,vmid,argv),failover=False)
+
+@performance_ops.measured('api','proxmox_ssh')
+def qga_action(c,node,vmid,argv,input_data=None):
+    """Start one approved guest action (see QGA_ACTION/QGA_ONBOARD). Same no-failover rule as qga_exec."""
+    return _pvesh(c,qga_exec_args(node,vmid,argv,action=True,input_data=input_data),failover=False)
+
+# ssh messages that prove the connection was never established (nothing was started)
+_NOT_STARTED=("host key","permission denied","connection refused","no route to host","could not resolve","network is unreachable","connection timed out during banner")
+
+def _pvesh(c,args,timeout=30,failover=True):
+    """Run one allowlisted pvesh argv on the configured node (failover to the others for reads).
+    Refuses any argv that is not a fixed read (pvesh_args) or an allowlisted guest exec.
+    failover=False (guest exec): only the configured node; a timeout or a dropped
+    connection returns status unknown (the command may have started), never a retry."""
     import core
-    args=pvesh_args(method,path)
+    if not _allowed_pvesh(args): raise ValueError("unsupported_pvesh_call")
     last={"status":"failed","reason":"ssh_unreachable"}
-    for node in [c["node"]]+[n for n in c.get("nodes",[]) if n!=c["node"]]:
-        r=core.run(node,args,timeout=30)
+    nodes=[c["node"]]+([n for n in c.get("nodes",[]) if n!=c["node"]] if failover else [])
+    for node in nodes:
+        r=core.run(node,args,timeout=timeout)
         code=r.get("exit_code")
+        if not failover and code in (124,255):
+            out=str(r.get("output") or "").lower()
+            if code==124 or not any(m in out for m in _NOT_STARTED):
+                return {"status":"unknown","reason":"start_outcome_unknown","node":node}
         if code==255:
             out=str(r.get("output") or "").lower()
             last={"status":"failed","reason":"ssh_host_key_unknown" if "host key" in out else "ssh_key_not_authorized" if "permission denied" in out else "ssh_unreachable","node":node}

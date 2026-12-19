@@ -18,7 +18,8 @@ def host_clock(host):
     """Fixed date read; skew includes SSH latency, so only differences above a few seconds matter."""
     import time
     from datetime import datetime, timezone
-    checked_host(host)
+    if core.onboarded_entry(host) is None:
+        checked_host(host)
     before = time.time(); r = run(host, ["date", "+%s %z %Z"]); after = time.time()
     try:
         epoch, offset, zone = str(r.get("output", "")).split()[:3]
@@ -43,9 +44,9 @@ def checked_host(host):
     return host
 
 def checked_system_host(host):
-    """Managed hosts plus Proxmox nodes (root SSH): for host-level, non-Docker reads."""
+    """Managed hosts, Proxmox nodes (root SSH) and verified onboarded hosts: for host-level, non-Docker reads."""
     import core
-    if host not in HOSTS and host not in core.PVE_HOSTS:
+    if host not in HOSTS and host not in core.PVE_HOSTS and core.onboarded_entry(host) is None:
         raise ValueError("Unknown configured host")
     return host
 
@@ -246,6 +247,12 @@ def host_target(target):
         name = dest.rsplit("@", 1)[-1].lower()
         if DNS.fullmatch(name):
             return name
+        return target
+    # Resource-based target: a verified onboarded host resolves to its current approved address at call
+    # time. The address still has to pass the administrator allowlist below.
+    entry = core.onboarded_entry(target)
+    if entry is not None:
+        return entry["address"]
     return target
 
 def validate_target(target, port):
@@ -350,7 +357,7 @@ def probe(host, target, port, mode, scheme="http", path="/"):
 
 def network_diagnose(host,target,port):
     r=probe(host,target,port,"network")
-    if isinstance(target,str) and target.lower() in HOSTS: r={**r,"target_host":target.lower()}
+    if isinstance(target,str) and (target.lower() in HOSTS or core.onboarded_entry(target.lower()) is not None): r={**r,"target_host":target.lower()}
     return outcome(r,"healthy" if r["status"]=="ok" else ("unhealthy" if r["status"]=="failed" else "unknown"))
 
 def http_probe(host,target,port,scheme="https",path="/"):

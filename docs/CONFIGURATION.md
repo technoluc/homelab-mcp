@@ -52,6 +52,82 @@ complete, commented example.
 | `topology.origins` | Hosts that probe routes to the Proxmox nodes. |
 | `diagnostics.cidrs` / `dns_suffixes` | Default diagnostic target policy. Only private, loopback or CGNAT IPv4 ranges. |
 
+Guest-agent diagnostics (`proxmox_guest_check`) are governed by one central
+environment policy, not per guest: `HOMELAB_QGA_PROFILES`. The fixed information reads of `proxmox_guest_info` have their own central switch, `HOMELAB_QGA_INFO=on` (unset: off); the Proxmox tag `mcp-qga-deny` excludes a guest from both. Unset, empty or
+`none` keeps them off. `default` enables the five fixed read-only profiles
+(`failed_units`, `service_status`, `listening_ports`, `resources`, `readiness`);
+a list enables exactly those (`default` may stand for the five in a list); an
+unknown entry disables all. The guest agent runs
+commands as root inside the guest. `journal_tail` carries the most risk (its
+redaction is best-effort pattern matching) and is only enabled when listed
+explicitly. Which guests the enabled profiles may reach is a
+second central value, `HOMELAB_QGA_TARGETS`: `configured` (the default: guests
+nominated by a configured managed host or a verified onboarding, and only
+after their instance identity is verified: the guest's host key, read once
+through the agent, must equal the key the server already trusts, and a second
+fixed agent read must show the server's live SSH session to that trusted host
+(the configured user, no sudo), bound to the
+hypervisor's SMBIOS UUID and VM generation ID; a clone, restore, rollback or
+reused VMID is re-verified automatically and a different key is refused),
+`tag:<name>`
+(guests carrying that Proxmox tag, set by the owner on the hypervisor), `all`
+(every running QEMU guest with an agent in the configured clusters) or `none`;
+anything else disables every target. The Proxmox tag `mcp-qga-deny` always
+excludes a guest. `proxmox_guest_info` needs no policy: it uses only fixed read
+endpoints of the agent.
+
+Guest service actions (`prepare_guest_service_action`) are a separate central
+switch, `HOMELAB_QGA_ACTIONS` (only `restart`; empty, the default, disables
+them; an unknown entry disables all). They reach the same guests as the target
+policy above, always need one approval card, never touch the guest agent's
+own unit and are never retried after a timeout.
+
+Onboarding (`prepare_host_onboarding`) registers a running QEMU guest as an
+SSH host with one approval card, without editing this file. It is off unless
+`HOMELAB_ONBOARDING=qga`. The guest must report exactly one IPv4 address inside
+`diagnostics.cidrs`, an ed25519 host key and have the central user
+`HOMELAB_ONBOARDING_USER` (default `homelab-mcp`, never uid 0) and `runuser`
+(util-linux; images without it, such as busybox-based ones, are refused safely
+and cannot be onboarded). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
+guests can be onboarded, and the guest needs an SMBIOS UUID in its hypervisor
+configuration (its instance identity is bound at approval). Registered hosts
+live in the data volume with their own `known_hosts` and have no sudo or Docker
+access. Once verified, the alias is an SSH host for the existing read tools
+(`server_status`, `ssh_check`, `system_health`, `readonly_exec_command` without
+elevate, the `ssh_exec` card) and a target for `network_diagnose`, `http_probe`
+and `tls_check`, without editing this file or redeploying. `onboarded_host_check`
+follows an address change only when the instance identity is still verified
+and SSH at the new address proves the pinned key. A revocation removes local use
+at once; if removal inside the guest is not confirmed the row stays `revoking`
+until a new card finishes it. Names, addresses and guests in this file always win.
+
+Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
+`HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
+template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for
+systemd `LoadCredential=`) on a configured managed host with passwordless sudo,
+never the NAS or a hypervisor. There is no per-host, per-secret or per-service
+setting. The owner types the value on the Authentik-protected web page
+(`WEB_APPROVALS_ENABLED=true`); it travels on stdin to a fixed program that
+verifies its SHA-256 on the host before an atomic rename, and is never placed in
+arguments, results, logs or the database. Failed or uncertain writes are not
+retried. One writer per target file at a time (a durable lease, also across
+restarts); a replace only overwrites the file generation (inode, mtime and size,
+never content) that the link or card saw, so a file changed in between is left
+alone; temp files of an interrupted write are removed by the next write; and
+there is no rollback copy: before the rename the old file is untouched, after it
+the new file is verified, and an unverified result is reported, never undone.
+
+Provider delivery (`prepare_secret_delivery`) lets the server fetch a secret
+from a provider after one approval card and hand it straight to a sink. The
+only provider is `cloudflare_tunnel` (the connector token of one Cloudflare
+Tunnel, fetched from the fixed host `api.cloudflare.com`). It is off unless the
+operator sets `CLOUDFLARE_ACCOUNT_ID` (32 hex characters), places an API token
+with only the Cloudflare Tunnel read permission in the server-side secret file
+`/run/secrets/homelab-inventory/cloudflare.api-token` (mode 0400, owned by the
+server user) and enables the `host_credstore` sink. Tool arguments only choose
+a tunnel UUID within that account and a configured managed host. Manual entry
+with `secret_sink_link` remains the fallback.
+
 Validation rejects unknown keys, references to unconfigured hosts or nodes,
 names reused across `hosts`/`nas`/`proxmox`, duplicate addresses or UUIDs,
 non-absolute or traversing paths, public diagnostic ranges and unsupported

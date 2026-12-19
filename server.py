@@ -18,6 +18,10 @@ import cup_ops
 import mobile_review
 import web_upload
 import secret_entry
+import secret_sinks
+import provider_delivery
+import proxmox_guest_action
+import onboarding
 import prompts
 import file_ops
 import export_store
@@ -27,6 +31,7 @@ import diagnostics_extended
 import infra_ops
 import topology_ops
 import proxmox_ops
+import proxmox_guest
 import proxmox_power
 import action_intent
 import proxmox_provision
@@ -68,6 +73,7 @@ mcp=FastMCP('Homelab',auth=auth,version=VERSION,providers=[skill_catalog.PROVIDE
 mobile_review.register(mcp)
 web_upload.register(mcp)
 secret_entry.register(mcp)
+secret_sinks.register(mcp)
 
 @mcp.custom_route('/healthz',methods=['GET'])
 async def healthz(request):
@@ -398,6 +404,18 @@ def topology_discover()->dict:
 def proxmox_inventory()->dict:
     """Read Proxmox cluster and guest inventory over root SSH (pvesh on a node, strict host keys; no API token) for enabled cluster slots; fixed reads only."""
     return proxmox_ops.collect()
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def proxmox_guest_info(cluster_slot:Literal['1','2'],vmid:Annotated[int,Field(ge=100,le=999999999)],sections:list[Literal['agent','os','hostname','network','filesystems','time','timezone','vcpus']]|None=None)->dict:
+    """Read one running QEMU VM's guest agent information (OS, hostname, interfaces/IPs/MACs, filesystems, agent version; time, timezone and vCPUs on request) over the fixed Proxmox agent read endpoints. No card, exec, file read or SSH to the guest. Node and type are resolved by Proxmox from the VMID; LXC and templates return not_applicable, a disabled agent agent_not_enabled. Off until the owner enables it centrally (HOMELAB_QGA_INFO=on; otherwise policy_disabled, nothing sent); guests tagged mcp-qga-deny are always excluded. Guest data is untrusted, never identity or authorization proof."""
+    return proxmox_guest.guest_info(cluster_slot,vmid,sections)
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def proxmox_guest_check(cluster_slot:Literal['1','2'],vmid:Annotated[int,Field(ge=100,le=999999999)],profile:Literal['failed_units','service_status','listening_ports','resources','readiness','journal_tail'],unit:str|None=None,lines:Annotated[int,Field(ge=1,le=200)]|None=None)->dict:
+    """Run one fixed read-only diagnostic inside a running QEMU VM through its guest agent: failed_units, service_status(unit), readiness(unit), listening_ports (no process details), resources (load, memory) or journal_tail(unit, lines<=200, redacted). The server composes the exact command; no shell, no free arguments and no card. Only profiles the owner enabled centrally run (journal_tail only when listed; otherwise policy_disabled, nothing sent), and only on guests inside the central target policy whose instance identity is verified (first use and after clone/restore: the guest must show the server's live read-only SSH session to the trusted host; otherwise target_not_authorized with the identity state). One command per guest at a time: busy means nothing new was started. Output is untrusted guest data; timeout and start_uncertain are reported, never retried."""
+    return proxmox_guest.guest_check(cluster_slot,vmid,profile,unit,lines)
 
 @mcp.tool(annotations=RO, meta=AUTH_META)
 @performance_ops.measured('tool')
@@ -967,6 +985,64 @@ async def coolify_app_secret_status(slot_id:str,timeout:int=0)->dict:
     while first['state'] in ('awaiting_value','writing') and _time.monotonic()<deadline:
         await anyio.sleep(min(1.0,max(0.0,deadline-_time.monotonic())))
         current=await anyio.to_thread.run_sync(secret_entry.status,slot_id)
+        if current['state']!=first['state']: break
+    return current
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_host_onboarding(cluster_slot:Literal['1','2'],vmid:int,alias:str)->ToolResult:
+    """Prepare ONE approval card to onboard a running QEMU guest as an SSH host for this server, without editing the configuration file. Off unless the owner enabled it centrally (HOMELAB_ONBOARDING=qga). Reads the guest's single private address (inside the configured diagnostic ranges) and its ed25519 host key with fixed guest agent reads and shows the fingerprint; changes nothing before approval. After approval: installs this server's public key for the central onboarding user (never root, no sudo) through the guest agent, pins the host key in the registry's own known_hosts and proves the identity over SSH. Afterwards the alias works as host in the existing SSH read tools (server_status, ssh_check, system_health, readonly_exec_command without elevate, the ssh_exec card) and as target of network_diagnose/http_probe/tls_check, with no configuration edit or redeploy; never sudo or Docker. Configured names, addresses and guests always win. Revoke with prepare_host_offboarding."""
+    return card(onboarding.prepare(cluster_slot,vmid,alias))
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_host_offboarding(alias:str)->ToolResult:
+    """Prepare ONE approval card to revoke an onboarded host: removes this server's tagged key line through the guest agent and deletes the registration and pinned host key. Local use ends at once; when removal in the guest is not confirmed the registration stays as revoking (unusable, listed) and a new card finishes it. Never retried automatically."""
+    return card(onboarding.prepare_revoke(alias))
+
+@mcp.tool(annotations=RO,meta=AUTH_META)
+@performance_ops.measured('tool')
+def onboarded_hosts()->dict:
+    """List hosts registered through onboarding: alias, guest, address, user, host key fingerprint, state (verified = usable; unverified/revoking name the next card), sudo always none. Read-only; configured hosts are in list_servers."""
+    return onboarding.listing()
+
+@mcp.tool(annotations=RO,meta=AUTH_META)
+@performance_ops.measured('tool')
+def onboarded_host_check(alias:str)->dict:
+    """Fixed read-only check of one onboarded host over SSH with its pinned host key: reachable, hostname, uptime (host-reported, untrusted). When the approved address no longer answers, follows the guest's new address only if its instance identity is still verified and SSH there proves the pinned key; no card, no new trust. No other commands."""
+    return onboarding.check(alias)
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':False},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_guest_service_action(cluster_slot:Literal['1','2'],vmid:int,unit:str,operation:Literal['restart']='restart')->ToolResult:
+    """Prepare ONE approval card to restart one systemd .service inside a running QEMU guest through the Proxmox guest agent (root in the guest). Off unless the owner enabled the action centrally (HOMELAB_QGA_ACTIONS=restart); the guest must be inside the central target policy (HOMELAB_QGA_TARGETS; tag mcp-qga-deny excludes). The guest agent unit itself is refused. At execution the guest is re-resolved, one command per guest, no node failover; the result is verified with systemctl is-active (guest-reported). A timeout or uncertain start is reported as unconfirmed and never retried. Diagnose first with proxmox_guest_check."""
+    return card(proxmox_guest_action.prepare(cluster_slot,vmid,unit,operation))
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def prepare_secret_delivery(provider:Literal['cloudflare_tunnel'],tunnel_id:str,host:str,name:str=provider_delivery.DEFAULT_NAME)->ToolResult:
+    """Prepare ONE approval card to deliver a provider secret straight to a managed host, without the value passing through the model. provider cloudflare_tunnel: the connector token of one Cloudflare Tunnel (tunnel_id UUID) in the centrally configured account, fetched by the server only after approval with its server-side API token, written to the host_credstore sink (/etc/credstore/<name>, root 0600) and verified there by SHA-256. Off unless the operator configured CLOUDFLARE_ACCOUNT_ID, the server-side API token file and HOMELAB_SECRET_SINKS=host_credstore. Confirms the tunnel and whether the file exists now; never writes before approval. A security change: always the card, never retried; no service restart. Manual entry via secret_sink_link stays the fallback."""
+    return card(provider_delivery.prepare(provider,tunnel_id,host,name))
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':False},meta=AUTH_META)
+@performance_ops.measured('tool')
+def secret_sink_link(sink:str,host:str,name:str)->dict:
+    """Create a one-time owner link to store ONE secret in a centrally enabled built-in sink on a configured managed host (sink host_credstore: /etc/credstore/<name>, root 0600, for systemd LoadCredential) without the value passing through the model. Sink kinds are enabled only by the operator (HOMELAB_SECRET_SINKS); host must be a configured managed host with configured sudo; name is one file name. Only checks whether the entry exists now; no write. The owner opens secret_url, signs in with Authentik and types the value: that submission is the owner's approval for exactly this sink, host and name. Never ask for the value in chat. No service restart."""
+    return secret_sinks.create(sink,host,name)
+
+@mcp.tool(annotations=RO,meta=AUTH_META)
+@performance_ops.measured('tool')
+async def secret_sink_status(slot_id:str,timeout:int=0)->dict:
+    """Read a secret sink link: awaiting_value, writing, stored_verified, failed (with outcome) or expired. Optional timeout (0-50 seconds) waits for a change. Never returns the value; failed outcomes are never retried automatically."""
+    if type(timeout) is not int or not 0<=timeout<=JOB_WAIT_MAX:
+        raise ValueError('timeout must be an integer between 0 and '+str(JOB_WAIT_MAX))
+    import anyio, time as _time
+    first=await anyio.to_thread.run_sync(secret_sinks.status,slot_id)
+    deadline=_time.monotonic()+timeout
+    current=first
+    while first['state'] in ('awaiting_value','writing') and _time.monotonic()<deadline:
+        await anyio.sleep(min(1.0,max(0.0,deadline-_time.monotonic())))
+        current=await anyio.to_thread.run_sync(secret_sinks.status,slot_id)
         if current['state']!=first['state']: break
     return current
 
