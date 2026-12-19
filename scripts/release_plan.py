@@ -49,6 +49,15 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
             return out("refuse", "tag_does_not_match_version")
         if tags.get(tag) != sha:
             return out("refuse", "tag_not_at_commit")
+        # An owner-created tag (for example by publishing the draft GitHub Release) for a version
+        # whose verified image already exists: only verify it, no second publication or approval.
+        if image is not None:
+            if image.get("state") not in ("present", "absent"):
+                return out("refuse", "registry_uncertain")
+            if image["state"] == "present":
+                if image.get("revision") != sha:
+                    return out("refuse", "tag_and_image_disagree")
+                return out("skip", "already_released")
     elif event == "workflow_run":
         if image is not None:
             if image.get("state") not in ("present", "absent"):
