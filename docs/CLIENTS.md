@@ -27,6 +27,15 @@ in [`server.py`](../server.py). Tests: `tests/test_client_compat.py`,
 | ChatGPT file params (`file_upload`, `ssh_exec_file`) | yes | no (ChatGPT-only parameter type) | no |
 | Native output/file parts (`resource_link`) | yes | capability-dependent | capability-dependent |
 
+Observed 2026-12-18 (v0.13.1, `auth_check` from a ChatGPT conversation): ChatGPT
+reported a `clientInfo` that maps to `codex` and announced the UI extension. The
+widget card rendered and was approved, and ChatGPT followed with `job_wait` and continued
+by itself; the card's report box was off by default (codex family). One follow-up
+path, no extra card. This is the documented behaviour for a non-ChatGPT label; the
+owner can tick the report box on a card. Earlier (2026-12-17) ChatGPT was labelled
+`chatgpt` and the card's automatic report applied. The server keeps classifying by
+the fixed labels only; it does not treat every `openai/*` request as ChatGPT.
+
 Evidence for the coding clients: real CLI binaries against the production
 `server.py` over HTTPS on a local machine with a disposable ledger and a
 simulated OIDC issuer (not Authentik). Claude Code completed CIMD + owner consent

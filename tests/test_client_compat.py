@@ -83,6 +83,11 @@ class ProfileTests(unittest.TestCase):
         # The observed case: UI extension announced, clientInfo not recognisable, openai/* metadata present.
         self.assertEqual(present(self.ctx(name=None, ui=True, meta=meta)), ("unknown", "ui_extension_announced", False, False))
         self.assertEqual(present(self.ctx(name="some-host", ui=True, meta=meta)), ("other", "ui_extension_announced", False, False))
+        # Observed with ChatGPT on 2026-12-18 (auth_check): clientInfo maps to codex and the UI
+        # extension is announced. Codex-family clients keep the job_wait path (one follow-up path;
+        # autonomous continuation was confirmed live), the card's report box stays available.
+        self.assertEqual(present(self.ctx(name="codex-mcp-client", ui=True)), ("codex", "ui_extension_announced", False, False))
+        self.assertEqual(present(self.ctx(name="codex-mcp-client", ui=True, meta=meta)), ("codex", "ui_extension_announced", False, False))
         # Text-only clients keep the link plus job_wait.
         self.assertEqual(present(self.ctx(name="claude-code"))[2:], (False, False))
 
