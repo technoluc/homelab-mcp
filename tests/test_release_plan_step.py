@@ -49,7 +49,10 @@ class PlanStepIntegrationTests(unittest.TestCase):
         self.work, self.origin = work, origin
         self.bin = self.tmp / "bin"; self.bin.mkdir()
         checks = {"check_runs": [{"name": n, "status": "completed", "conclusion": "success"} for n in ("checks", "scan")]}
-        self.stub("gh", f"cat <<'J'\n{json.dumps(checks)}\nJ\n")
+        pulls = [{"number": 7, "merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": self.sha,
+                  "base": {"ref": "main"}, "head": {"sha": "d" * 40}}]
+        self.stub("gh", f"case \"$*\" in\n  */pulls*) cat <<'J'\n{json.dumps(pulls)}\nJ\n;;\n"
+                        f"  *) cat <<'J'\n{json.dumps(checks)}\nJ\n;;\nesac\n")
 
     def stub(self, name, body):
         p = self.bin / name
@@ -83,10 +86,11 @@ class PlanStepIntegrationTests(unittest.TestCase):
 
     def test_tag_run_keeps_the_tag_ref(self):
         # Regression: --image-state must not replace --tag-ref (tag_does_not_match_version).
+        # A tag without a release image is refused: a tag never publishes on its own.
         git(self.work, "tag", "v0.13.2", self.sha); git(self.work, "push", "-q", "origin", "v0.13.2")
         self.no_image()
         rc, out, err = self.run_plan("push", "v0.13.2")
-        self.assertEqual((out.get("action"), out.get("reason")), ("release", "ready"), err)
+        self.assertEqual((rc, out.get("action"), out.get("reason")), (1, "refuse", "tag_without_release_image"), err)
 
     def test_tag_run_with_image_of_another_commit_is_refused(self):
         git(self.work, "tag", "v0.13.2", self.sha); git(self.work, "push", "-q", "origin", "v0.13.2")
@@ -98,6 +102,15 @@ class PlanStepIntegrationTests(unittest.TestCase):
         self.no_image()
         rc, out, err = self.run_plan("workflow_run", "main")
         self.assertEqual((rc, out.get("action"), out.get("reason"), out.get("tag")), (0, "release", "ready", "v0.13.2"), err)
+        self.assertEqual((out.get("pull"), out.get("pull_head")), ("7", "d" * 40))
+
+    def test_merge_run_without_a_merged_pull_request_is_refused(self):
+        self.no_image()
+        self.stub("gh", "case \"$*\" in */pulls*) echo '[]';; *) echo '{\"check_runs\": ["
+                        + ",".join('{"name": "%s", "status": "completed", "conclusion": "success"}' % n for n in ("checks", "scan"))
+                        + "]}';; esac\n")
+        rc, out, err = self.run_plan("workflow_run", "main")
+        self.assertEqual((rc, out.get("action"), out.get("reason")), (1, "refuse", "not_a_merged_pull_request"), err)
 
     def test_merge_run_with_verified_image_skips(self):
         self.image(self.sha)

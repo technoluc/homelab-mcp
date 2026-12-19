@@ -33,9 +33,9 @@ class ReleaseIdentityWiringTests(unittest.TestCase):
         self.assertIn("ref: ${{ needs.plan.outputs.sha }}", publish)
         self.assertIn("HOMELAB_SOFTWARE_COMMIT=${{ needs.plan.outputs.sha }}", publish)
         self.assertIn('verify_release_image.py --sha "$SHA"', publish)
-        self.assertNotIn("git/refs", publish)  # the automation creates no git tags (tag creation stays admin-only)
+        self.assertNotIn("git/refs", publish)  # tags only through the Releases API in github_release
         self.assertIn("SHA: ${{ needs.plan.outputs.sha }}", publish)
-        self.assertRegex(self.release, r"tags: \['v\*\.\*\.\*'\]")  # manual tag fallback kept
+        self.assertNotRegex(self.release, r"\n    tags:")  # no tag trigger: a tag never builds or publishes
 
     def test_release_build_args_are_inside_the_build_step(self):
         step = self.release[self.release.index("id: build"):self.release.index("name: Verify the published image")]
