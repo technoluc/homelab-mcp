@@ -4,6 +4,7 @@ Use the current schema for arguments, limits and supported values. Resolve names
 
 | Goal | Tools |
 | --- | --- |
+| One compact status (identity, snapshot age, warnings, CUP freshness, open work) in one call | `homelab_overview` |
 | Connection and identity | `auth_check`, `list_servers`, `ssh_check`, `server_capabilities` |
 | Infrastructure snapshot and resolution | `infra_refresh`, `infra_inventory`, `infra_find_service`, `infra_dependencies`, `infra_impact`, `infra_health` |
 | Proxmox/Arcane reachability and API discovery | `topology_discover` |

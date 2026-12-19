@@ -241,3 +241,50 @@ class OAuthClientIdentityMiddlewareTests(unittest.TestCase):
         self.assertEqual(seen, ["openbot", "openbot", "unknown"])
         self.assertEqual(Provider.calls, 2)  # cached once per client_id
         self.assertEqual(cc.oauth_client(), "unknown")
+
+
+class PresentedRegistrationTests(unittest.TestCase):
+    """0.14.0 live finding: the label must follow the client's own JWT, not the upstream identity."""
+    def run_resolve(self, header, upstream="upstream-app", reference=None):
+        import asyncio, sys, types
+        class Provider:
+            _upstream_client_id = "upstream-app"
+            def _signed_reference(self, raw, use):
+                return reference(raw, use) if reference else None
+            async def get_client(self, client_id):
+                if client_id == "uuid-ob":
+                    return SimpleNamespace(redirect_uris=["http://127.0.0.1:28417/mcp-auth", "http://127.0.0.1:28417/callback"])
+                if client_id == "upstream-app":
+                    return SimpleNamespace(redirect_uris=["http://localhost"])
+                return None
+        deps = types.ModuleType("fastmcp.server.dependencies")
+        deps.get_access_token = lambda: SimpleNamespace(client_id=upstream)
+        deps.get_http_request = lambda: SimpleNamespace(headers={"authorization": header} if header else {})
+        saved = {k: sys.modules.get(k) for k in ("fastmcp", "fastmcp.server", "fastmcp.server.dependencies")}
+        sys.modules.setdefault("fastmcp", types.ModuleType("fastmcp"))
+        sys.modules.setdefault("fastmcp.server", types.ModuleType("fastmcp.server"))
+        sys.modules["fastmcp.server.dependencies"] = deps
+        cc._OAUTH_CLIENT_CACHE.clear()
+        try:
+            return asyncio.run(cc.OAuthClientIdentity(Provider())._resolve())
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            cc._OAUTH_CLIENT_CACHE.clear()
+
+    def test_openbot_registration_behind_the_proxy(self):
+        ref = lambda raw, use: {"client_id": "uuid-ob", "jti": "j"} if raw == "jwt-ob" and use == "access" else None
+        self.assertEqual(self.run_resolve("Bearer jwt-ob", reference=ref), "openbot")
+
+    def test_upstream_identity_alone_is_unknown_not_loopback(self):
+        self.assertEqual(self.run_resolve("Bearer forged"), "unknown")
+        self.assertEqual(self.run_resolve(""), "unknown")
+        self.assertEqual(self.run_resolve("Basic abc"), "unknown")
+
+    def test_reference_check_failure_is_unknown(self):
+        def boom(raw, use):
+            raise RuntimeError("bad")
+        self.assertEqual(self.run_resolve("Bearer x", reference=boom), "unknown")

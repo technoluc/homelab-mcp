@@ -229,6 +229,38 @@ class OAuthLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(secret,str(view))
                     self.assertNotIn(secret.encode(),raw)
 
+    async def test_oauth_client_label_comes_from_the_presented_registration(self):
+        """0.14.0 live finding: behind the proxy the authenticated token carries the upstream
+        application id, which the proxy maps to a synthesized localhost client, so every client
+        was labelled 'loopback'. The label must come from the registration in our own JWT."""
+        import client_compat
+        from types import SimpleNamespace
+        import fastmcp.server.dependencies as deps
+        pair = await self.issue()
+        validated = await self.proxy.load_access_token(pair.access_token)
+        self.assertNotEqual(validated.client_id, self.client.client_id)  # upstream identity, never the DCR client
+        mw = client_compat.OAuthClientIdentity(self.proxy)
+        cases = {"Bearer " + pair.access_token: "chatgpt",   # isolated-client registered the ChatGPT redirect
+                 "Bearer " + pair.refresh_token: "unknown",  # a refresh token is no access reference
+                 "Bearer not-a-jwt": "unknown", "": "unknown"}
+        for header, expected in cases.items():
+            client_compat._OAUTH_CLIENT_CACHE.clear()
+            request = SimpleNamespace(headers={"authorization": header} if header else {})
+            with self.subTest(header=header[:12]), patch.object(deps, "get_http_request", return_value=request), \
+                 patch.object(deps, "get_access_token", return_value=validated):
+                self.assertEqual(await mw._resolve(), expected)
+        # Before the fix the label followed validated.client_id. With an IdP that sets azp/client_id
+        # (Authentik), that is the upstream application id, which the proxy maps to a synthesized
+        # localhost client: 'loopback' for every client. Without the presented JWT it is now 'unknown'.
+        synthesized = await self.proxy.get_client(ENV["OIDC_CLIENT_ID"])
+        self.assertEqual(client_compat.oauth_client_family(ENV["OIDC_CLIENT_ID"], [str(u) for u in synthesized.redirect_uris]), "loopback")
+        client_compat._OAUTH_CLIENT_CACHE.clear()
+        upstream_token = SimpleNamespace(client_id=ENV["OIDC_CLIENT_ID"])
+        with patch.object(deps, "get_http_request", return_value=SimpleNamespace(headers={})), \
+             patch.object(deps, "get_access_token", return_value=upstream_token):
+            self.assertEqual(await mw._resolve(), "unknown")
+        client_compat._OAUTH_CLIENT_CACHE.clear()
+
     async def test_registration_accepts_coding_client_loopback_redirects(self):
         # Claude Code (localhost, random or fixed port) and Codex (127.0.0.1, optional suffix).
         for index, uri in enumerate(("http://localhost:53682/callback", "http://localhost:8080/callback",

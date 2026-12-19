@@ -372,13 +372,44 @@ class OAuthClientIdentity(Middleware):
     def __init__(self, provider=None):
         self._provider = provider
 
-    async def _resolve(self):
+    def _presented_client_id(self):
+        """Downstream client_id from the bearer token the client presented (our own signed JWT).
+
+        The authenticated AccessToken carries the upstream identity: behind the OAuth proxy its
+        client_id is the upstream application's id, the same for every client (0.14.0 live
+        acceptance: every client was labelled 'loopback' through the proxy's synthesized upstream
+        client). The registration that matters is the one in our JWT. Signature and expiry are
+        checked by the provider's own reference check; anything else yields None."""
+        check = getattr(self._provider, '_signed_reference', None)
+        if check is None:
+            return None
         try:
-            from fastmcp.server.dependencies import get_access_token
-            token = get_access_token()
+            from fastmcp.server.dependencies import get_http_request
+            header = get_http_request().headers.get('authorization') or ''
         except Exception:
-            return 'unknown'
-        client_id = getattr(token, 'client_id', None)
+            return None
+        scheme, _, raw = header.partition(' ')
+        if scheme.lower() != 'bearer' or not raw.strip():
+            return None
+        try:
+            claims = check(raw.strip(), 'access')
+        except Exception:
+            return None
+        client_id = claims.get('client_id') if isinstance(claims, dict) else None
+        return client_id if isinstance(client_id, str) and client_id else None
+
+    async def _resolve(self):
+        client_id = self._presented_client_id()
+        if client_id is None:
+            try:
+                from fastmcp.server.dependencies import get_access_token
+                token = get_access_token()
+            except Exception:
+                return 'unknown'
+            client_id = getattr(token, 'client_id', None)
+            # The upstream application's id names no downstream registration.
+            if client_id is not None and client_id == getattr(self._provider, '_upstream_client_id', None):
+                return 'unknown'
         if not isinstance(client_id, str) or not client_id:
             return 'unknown'
         cached = _OAUTH_CLIENT_CACHE.get(client_id)

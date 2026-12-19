@@ -57,3 +57,42 @@ class CompareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParamAdditionTests(unittest.TestCase):
+    """v0.15 E3: an optional, reviewed input property is the only schema change that passes."""
+    G = {"type": "object", "properties": {"action_id": {"type": "string"}}, "required": ["action_id"]}
+
+    def cur(self, **prop):
+        c = copy.deepcopy(self.G)
+        c["properties"].update(prop)
+        return c
+
+    def test_reviewed_optional_property_passes(self):
+        c = self.cur(detail={"enum": ["full", "compact"], "default": "full", "type": "string"})
+        self.assertTrue(bc._input_schema_ok("job_progress", self.G, c))
+
+    def test_unreviewed_required_or_defaultless_fails(self):
+        p = {"enum": ["full", "compact"], "default": "full", "type": "string"}
+        self.assertFalse(bc._input_schema_ok("job_progress", self.G, self.cur(other=p)))
+        self.assertFalse(bc._input_schema_ok("some_tool", self.G, self.cur(detail=p)))
+        req = self.cur(detail=p); req["required"] = ["action_id", "detail"]
+        self.assertFalse(bc._input_schema_ok("job_progress", self.G, req))
+        nodef = self.cur(detail={"enum": ["full", "compact"], "type": "string"})
+        self.assertFalse(bc._input_schema_ok("job_progress", self.G, nodef))
+
+    def test_changed_existing_property_still_fails(self):
+        c = self.cur(detail={"enum": ["full", "compact"], "default": "full", "type": "string"})
+        c["properties"]["action_id"] = {"type": "integer"}
+        self.assertFalse(bc._input_schema_ok("job_progress", self.G, c))
+        c = self.cur(detail={"enum": ["full", "compact"], "default": "full", "type": "string"})
+        c["additionalProperties"] = True
+        self.assertFalse(bc._input_schema_ok("job_progress", self.G, c))
+
+    def test_compare_reports_unreviewed_schema_change(self):
+        golden = copy.deepcopy(GOLDEN); golden["tool_definitions"] = {"job_wait": dict(TOOL, inputSchema=self.G)}
+        current = copy.deepcopy(golden)
+        current["tool_definitions"]["job_wait"]["inputSchema"] = self.cur(detail={"type": "string", "default": "full"})
+        self.assertEqual(bc.compare(golden, current), [])
+        current["tool_definitions"]["job_wait"]["inputSchema"] = self.cur(verbose={"type": "string", "default": "x"})
+        self.assertTrue(any("inputSchema changed" in p for p in bc.compare(golden, current)))
