@@ -259,31 +259,62 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
         run: |
           set -eu
-          # An existing tag must name exactly this commit (a release on a tag ignores target_commitish).
-          ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq ".[] | select(.ref == \"refs/tags/${TAG}\") | .object.sha + \" \" + .object.type")
-          if [ -n "$ref" ]; then
+          R="repos/${GITHUB_REPOSITORY}"
+          say() { echo "$*" >> "$GITHUB_STEP_SUMMARY"; }
+          # Peeled commit of refs/tags/$TAG, or empty when the tag does not exist.
+          tag_commit() {
+            local ref
+            ref=$(gh api "$R/git/matching-refs/tags/${TAG}" --jq ".[] | select(.ref == \"refs/tags/${TAG}\") | .object.sha + \" \" + .object.type")
+            [ -n "$ref" ] || return 0
             set -- $ref
-            commit=$1
-            if [ "$2" = tag ]; then commit=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/$1" --jq .object.sha); fi
-            if [ "$commit" != "$SHA" ]; then
-              echo "Tag $TAG exists at $commit, not at the release commit $SHA: no release created." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$2" = tag ]; then gh api "$R/git/tags/$1" --jq .object.sha; else echo "$1"; fi
+          }
+          # gh api with the outcome classified: 0 success (prints the result), 3 the tag ruleset
+          # refused creating the tag, 1 any other API error (printed, never treated as a refusal).
+          api() {
+            local out
+            if out=$(gh api "$@" 2>&1); then printf '%s\n' "$out"; return 0; fi
+            if printf '%s' "$out" | grep -qiE 'rule violation|creations? (are |is )?(being )?restricted|cannot create ref'; then return 3; fi
+            printf '%s\n' "$out" >&2
+            return 1
+          }
+          # After publication the tag must exist and name exactly the release commit.
+          verify_tag() {
+            local c
+            c=$(tag_commit)
+            if [ "$c" != "$SHA" ]; then
+              say "ALERT: after publishing $TAG the tag names '${c:-nothing}', not the release commit $SHA. Inspect before any deployment."
               exit 1
             fi
+            say "Tag $TAG verified at $SHA."
+          }
+          # An existing tag must name exactly this commit (a release on a tag ignores target_commitish).
+          existing_tag=$(tag_commit)
+          if [ -n "$existing_tag" ] && [ "$existing_tag" != "$SHA" ]; then
+            say "Tag $TAG exists at $existing_tag, not at the release commit $SHA: no release created."
+            exit 1
           fi
-          existing=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | (.id|tostring) + \" \" + (.draft|tostring)")
+          existing=$(gh api "$R/releases?per_page=100" --jq ".[] | select(.tag_name == \"${TAG}\") | (.id|tostring) + \" \" + (.draft|tostring) + \" \" + .target_commitish")
           if [ -n "$existing" ]; then
             set -- $existing
-            if [ "$2" = false ]; then
-              echo "The GitHub Release for $TAG already exists; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            id=$1 draft=$2 target=${3:-}
+            if [ "$draft" = false ]; then
+              verify_tag
+              say "The GitHub Release for $TAG already exists; nothing to do."
               exit 0
             fi
-            # An earlier draft (fallback or older run): publish it, which creates the tag.
-            if url=$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$1" -F draft=false -f make_latest=true --jq .html_url); then
-              echo "Published the draft GitHub Release for $TAG at $SHA: $url" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+            # An earlier draft (fallback or older run). Without a tag, publishing creates the tag at the
+            # draft's target_commitish: pin it to the verified commit first (editing a draft creates no tag).
+            if [ -z "$existing_tag" ] && [ "$target" != "$SHA" ]; then
+              api -X PATCH "$R/releases/$id" -f target_commitish="$SHA" --jq .target_commitish > /dev/null
+              say "Draft $TAG target set to the release commit $SHA (was '${target}')."
             fi
-            echo "Publishing the draft for $TAG was refused (tag ruleset): the owner publishes it." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            rc=0; url=$(api -X PATCH "$R/releases/$id" -F draft=false -f make_latest=true --jq .html_url) || rc=$?
+            case $rc in
+              0) say "Published the draft GitHub Release for $TAG at $SHA: $url"; verify_tag; exit 0 ;;
+              3) say "Tag creation refused by the tag ruleset: the draft for $TAG stays; the owner publishes it."; exit 0 ;;
+              *) say "Publishing the draft for $TAG failed (API error, not a ruleset refusal): re-run this job."; exit 1 ;;
+            esac
           fi
           python3 scripts/release_notes.py --version "$VERSION" --commit "$SHA" --digest "$DIGEST" --image "$IMAGE" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$RUNNER_TEMP/notes.md"
@@ -296,11 +327,13 @@ jobs:
           EOF
           }
           release_json final > "$RUNNER_TEMP/release.json"
-          if url=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url); then
-            echo "GitHub Release and tag $TAG created at $SHA: $url" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Tag creation refused (ruleset still restricts creation): fall back to a draft, which creates no tag.
+          rc=0; url=$(api -X POST "$R/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url) || rc=$?
+          case $rc in
+            0) say "GitHub Release and tag $TAG created at $SHA: $url"; verify_tag; exit 0 ;;
+            3) ;;
+            *) say "Creating the GitHub Release for $TAG failed (API error, not a ruleset refusal): re-run this job."; exit 1 ;;
+          esac
+          # Tag creation refused (the ruleset still restricts creation): a draft creates no tag.
           release_json draft > "$RUNNER_TEMP/release.json"
-          url=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url)
-          echo "Tag creation refused: draft GitHub Release for $TAG at $SHA: $url (owner publishes it)." >> "$GITHUB_STEP_SUMMARY"
+          url=$(api -X POST "$R/releases" --input "$RUNNER_TEMP/release.json" --jq .html_url)
+          say "Tag creation refused by the tag ruleset: draft GitHub Release for $TAG at $SHA: $url (the owner publishes it)."

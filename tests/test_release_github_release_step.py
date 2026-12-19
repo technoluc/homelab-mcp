@@ -36,17 +36,26 @@ class GitHubReleaseStepTests(unittest.TestCase):
         self.bin = self.tmp / "bin"; self.bin.mkdir()
         self.log = self.tmp / "gh.log"
 
-    def gh(self, refs="", releases="", post_ok=True, patch_ok=True):
-        # Logs every call; answers from the scenario. --jq filters are emulated by fixed output.
+    def gh(self, tag="", releases="", create="ok", publish="ok", created_at=None):
+        """Stateful stub. tag: existing ref ("<sha> commit|tag"); releases: "<id> <draft> <target>".
+        create/publish: ok | refused (ruleset) | error (other API failure). created_at: commit the
+        new tag ends up at (default: the release commit)."""
+        state = self.tmp / "tagref"
+        state.write_text(tag)
+        made = f"{created_at or SHA} commit"
+        refused = 'echo \'{"message":"Repository rule violations found","status":"422"}\'; echo "gh: Repository rule violations found (HTTP 422)" >&2; exit 1'
+        error = 'echo \'{"message":"Server Error"}\'; echo "gh: Server Error (HTTP 502)" >&2; exit 1'
+        outcome = {"ok": f'echo "{made}" > {state}; echo https://example.com/r', "refused": refused, "error": error}
         body = f"""echo "$*" >> {self.log}
 case "$*" in
-  *matching-refs*) printf '%s' {json.dumps(refs)} ;;
+  *matching-refs*) cat {state} ;;
   *"git/tags/"*) echo {OTHER} ;;
-  "api repos/example/homelab-mcp/releases?per_page=100"*) printf '%s' {json.dumps(releases)} ;;
-  *"-X PATCH"*) {"echo https://example.com/r" if patch_ok else "exit 1"} ;;
+  *"releases?per_page=100"*) printf '%s' {json.dumps(releases)} ;;
+  *"-X PATCH"*"draft=false"*) {outcome[publish]} ;;
+  *"-X PATCH"*) echo {SHA} ;;
   *"-X POST"*)
     if grep -q '"draft": true' "$(echo "$*" | sed -n 's/.*--input \\([^ ]*\\).*/\\1/p')"; then echo https://example.com/draft
-    else {"echo https://example.com/r" if post_ok else "exit 1"}; fi ;;
+    else {outcome[create]}; fi ;;
 esac
 """
         p = self.bin / "gh"; p.write_text("#!/bin/bash\n" + body); p.chmod(0o755)
@@ -63,53 +72,87 @@ esac
         calls = self.log.read_text() if self.log.exists() else ""
         return r.returncode, summary.read_text(), calls, r.stderr
 
-    def test_creates_release_and_tag_at_the_commit(self):
+    def release_json(self):
+        return json.loads((self.tmp / "rt/release.json").read_text())
+
+    def test_creates_release_and_tag_at_the_commit_and_verifies_the_tag(self):
         self.gh()
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 0, err)
         self.assertIn("GitHub Release and tag v0.15.1 created", summary)
+        self.assertIn(f"Tag v0.15.1 verified at {SHA}", summary)
         self.assertEqual(calls.count("-X POST"), 1)
-        self.assertEqual(json.loads((self.tmp / "rt/release.json").read_text())["target_commitish"], SHA)
+        self.assertEqual(self.release_json()["target_commitish"], SHA)
+        self.assertFalse(self.release_json()["draft"])
+
+    def test_a_tag_created_at_another_commit_fails_loudly(self):
+        self.gh(created_at=OTHER)
+        rc, summary, calls, err = self.run_step()
+        self.assertEqual(rc, 1)
+        self.assertIn("ALERT", summary)
 
     def test_refused_tag_creation_falls_back_to_a_draft(self):
-        self.gh(post_ok=False)
+        self.gh(create="refused")
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 0, err)
-        self.assertIn("Tag creation refused: draft", summary)
-        self.assertTrue(json.loads((self.tmp / "rt/release.json").read_text())["draft"])
+        self.assertIn("refused by the tag ruleset: draft", summary)
+        self.assertTrue(self.release_json()["draft"])
+        self.assertEqual(self.release_json()["target_commitish"], SHA)
+
+    def test_other_api_errors_fail_without_a_draft(self):
+        self.gh(create="error")
+        rc, summary, calls, err = self.run_step()
+        self.assertEqual(rc, 1)
+        self.assertIn("API error, not a ruleset refusal", summary)
+        self.assertEqual(calls.count("-X POST"), 1)  # no draft fallback on an ordinary error
 
     def test_tag_at_another_commit_is_refused(self):
-        self.gh(refs=f"{OTHER} commit")
+        self.gh(tag=f"{OTHER} commit")
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 1)
         self.assertIn("not at the release commit", summary)
         self.assertNotIn("-X POST", calls)
 
     def test_annotated_tag_is_peeled(self):
-        self.gh(refs="d" * 40 + " tag")  # stub peels to OTHER
+        self.gh(tag="d" * 40 + " tag")  # stub peels to OTHER
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 1)
         self.assertNotIn("-X POST", calls)
 
-    def test_tag_at_this_commit_and_published_release_is_left_alone(self):
-        self.gh(refs=f"{SHA} commit", releases="7 false")
+    def test_published_release_is_left_alone_after_checking_its_tag(self):
+        self.gh(tag=f"{SHA} commit", releases=f"7 false {SHA}")
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 0, err)
         self.assertIn("already exists; nothing to do", summary)
         self.assertNotIn("-X POST", calls); self.assertNotIn("-X PATCH", calls)
 
-    def test_an_earlier_draft_is_published(self):
-        self.gh(releases="7 true")
+    def test_a_draft_without_tag_is_pinned_to_the_commit_then_published(self):
+        self.gh(releases=f"7 true main")
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 0, err)
+        lines = [l for l in calls.splitlines() if "-X PATCH" in l]
+        self.assertIn(f"target_commitish={SHA}", lines[0])  # pinned before publishing
+        self.assertIn("draft=false", lines[1])
         self.assertIn("Published the draft", summary)
-        self.assertIn("releases/7", calls)
+        self.assertIn("verified", summary)
+
+    def test_a_draft_already_at_the_commit_is_published_directly(self):
+        self.gh(releases=f"7 true {SHA}")
+        rc, summary, calls, err = self.run_step()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sum("-X PATCH" in l for l in calls.splitlines()), 1)
 
     def test_a_refused_draft_publication_leaves_it_to_the_owner(self):
-        self.gh(releases="7 true", patch_ok=False)
+        self.gh(releases=f"7 true {SHA}", publish="refused")
         rc, summary, calls, err = self.run_step()
         self.assertEqual(rc, 0, err)
         self.assertIn("the owner publishes it", summary)
+
+    def test_a_failed_draft_publication_is_an_error(self):
+        self.gh(releases=f"7 true {SHA}", publish="error")
+        rc, summary, calls, err = self.run_step()
+        self.assertEqual(rc, 1)
+        self.assertIn("API error, not a ruleset refusal", summary)
 
 
 class TriggerTests(unittest.TestCase):

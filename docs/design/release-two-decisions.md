@@ -1,9 +1,9 @@
 # Release in two owner decisions
 
-Status (2026-12-19): **direction accepted in principle by the owner: A + B2 + immutable
-releases + P1 (B1 was tried first and is not possible, see below). Final approval of the
-exact settings and policy changes below is still open. Nothing applied; nothing is applied
-before v0.15 is completed.** v0.14 and v0.15 are released with the current
+Status (2026-12-19): **approved by the owner (15:26 UTC): option A without wait timer, B2
+and immutable releases; P1 for v0.16 (B1 was tried first and is not possible, see below).
+Nothing applied yet: the changes below are applied only after v0.15 is completed, and the
+first automatic release is an explicit live acceptance test.** v0.14 and v0.15 are released with the current
 procedure in [RELEASING.md](../RELEASING.md) and the interim P0 below.
 
 Owner conditions (first decision; the tag-protection condition is replaced by the B2
@@ -60,11 +60,21 @@ the new workflow or any older workflow version.
 
 **Workflow (in the accompanying pull request).** `github_release` (needs a successful
 `publish`, no environment, `contents: write` only) creates the GitHub Release with
-`target_commitish` = the verified commit, which creates the tag. Guards: an existing tag
-must already name this commit (a release on an existing tag ignores `target_commitish`;
-annotated tags are peeled); an existing published release is left alone; an earlier draft
-is published; if the ruleset still refuses tag creation, a draft is created instead and
-the owner publishes it. The `push: tags` trigger is removed: `release.yml` starts only
+`target_commitish` = the verified commit, which creates the tag. Guards (owner conditions
+of 15:26 UTC):
+
+- Tag conflicts: an existing tag must already name this commit (a release on an existing
+  tag ignores `target_commitish`; annotated tags are peeled), otherwise nothing is created.
+- Concurrent release actions: one `github_release` run per tag (`concurrency` group, no
+  cancellation), one `publish` at a time, one `plan` per commit; every action is idempotent
+  (an existing published release is left alone after its tag is checked).
+- Earlier draft without a tag: its `target_commitish` is first set to the verified commit
+  (editing a draft creates no tag), then it is published.
+- After every publication the job reads the tag back and requires that it names exactly the
+  release commit; otherwise it fails with an alert in the summary.
+- A ruleset refusal (HTTP 422 "Repository rule violations") falls back to a draft for the
+  owner; any other API error fails the job without a fallback, so it is re-run, never
+  mistaken for a refusal. The exact refusal text is confirmed in the live acceptance test. The `push: tags` trigger is removed: `release.yml` starts only
 from `CI` on `main`.
 
 **Exact permissions.**
@@ -133,6 +143,25 @@ the merge process (pull request required, green required checks, the plan's pull
 and sha rules) and on the agent mandate (an agent merges a release pull request only after
 the owner's explicit decision, at the exact reviewed head). Production is not affected:
 it changes only through decision 2.
+
+## Live acceptance test (first automatic release after the change)
+
+The first release after applying the settings is run as an explicit acceptance test, with
+the result recorded in the checkpoint:
+
+1. Before: the settings are as listed below (environment `release` without reviewer and
+   only `main`; ruleset without "Restrict creations"; immutability on); no open release run.
+2. Owner decision 1 on the release pull request; the agent merges at the exact head.
+3. Expected without any further owner action: `plan` → `release` with the pull request
+   number and reviewed head; `publish` starts without a review request, builds, verifies;
+   `github_release` reports "GitHub Release and tag … created" and "Tag … verified".
+4. Checks by the agent: the tag names the release commit; the release is published, latest,
+   marked immutable; the image digest in the release notes equals the manifest; no other
+   workflow run was started by the tag.
+5. Negative check (no tag needed): the environment shows only the `main` policy, so a
+   tag-triggered job of an older workflow version cannot start.
+6. Result PASS, or FAIL with the fallback state (a draft, nothing else changed) and the
+   exact API message. Production follows the normal decision 2.
 
 ## Decision 2: production (P1, v0.16)
 
