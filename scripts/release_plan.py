@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Decide whether a commit on main is a release, fail closed on drift (E6a).
 
-A release is requested by merging a version bump (plugin.json) to main; nobody pushes
-a tag by hand. This script only decides; the workflow publishes after the protected
-`release` environment is approved and creates the tag itself.
+A release is requested by merging a version bump (plugin.json) to main through a pull
+request; nobody pushes a tag by hand. This script only decides. Only a merge run
+(workflow_run) can lead to a publication, and only for the merge commit of a merged pull
+request into main. A tag run (push) never publishes: it verifies the existing release image
+of the tagged commit or refuses.
 
     release_plan.py --sha SHA --event workflow_run|push [--tag-ref vX.Y.Z] --checks checks.json
+                    [--pulls pulls.json]
 
 Reads tags and origin/main from the local clone (fetch-depth 0). Prints key=value lines
 for $GITHUB_OUTPUT. Exit 0 for release or skip, 1 for a refusal (with reason).
@@ -26,12 +29,26 @@ def parse_version(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True, bumped=True, image=None):
+def merged_pull(pulls, sha):
+    """The merged pull request into main whose merge commit is exactly sha, or None.
+    pulls: GitHub response of GET /repos/{repo}/commits/{sha}/pulls (a list)."""
+    for p in pulls if isinstance(pulls, list) else []:
+        if (isinstance(p, dict) and p.get("merged_at") and p.get("merge_commit_sha") == sha
+                and (p.get("base") or {}).get("ref") == "main" and isinstance(p.get("number"), int)
+                and SHA.fullmatch((p.get("head") or {}).get("sha") or "")):
+            return {"number": p["number"], "head": p["head"]["sha"]}
+    return None
+
+
+def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_main=True, bumped=True, image=None,
+           pull=None):
     """Pure decision. tags: {"vX.Y.Z": commit sha}; checks: {name: [conclusions...]};
     bumped: this commit changed the plugin.json version against its first parent;
     image: registry record of the release image vX.Y.Z, {"state": present|absent|uncertain,
     "revision": commit or None}. The automation publishes images but creates no git tags (tag
     creation stays administrator-only), so a verified release image also counts as "released".
+    pull: merged_pull() of this commit; a merge run publishes only the merge commit of a merged
+    pull request into main (the owner's release decision is the merge of that pull request).
     Returns {"action": "release"|"skip"|"refuse", "reason": str, "tag": str}."""
     def out(action, reason):
         return {"action": action, "reason": reason, "tag": tag}
@@ -51,13 +68,14 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
             return out("refuse", "tag_not_at_commit")
         # An owner-created tag (for example by publishing the draft GitHub Release) for a version
         # whose verified image already exists: only verify it, no second publication or approval.
-        if image is not None:
-            if image.get("state") not in ("present", "absent"):
-                return out("refuse", "registry_uncertain")
-            if image["state"] == "present":
-                if image.get("revision") != sha:
-                    return out("refuse", "tag_and_image_disagree")
-                return out("skip", "already_released")
+        # A tag never publishes on its own: without a release image of this commit it is refused.
+        if image is None or image.get("state") not in ("present", "absent"):
+            return out("refuse", "registry_uncertain")
+        if image["state"] == "absent":
+            return out("refuse", "tag_without_release_image")
+        if image.get("revision") != sha:
+            return out("refuse", "tag_and_image_disagree")
+        return out("skip", "already_released")
     elif event == "workflow_run":
         if image is not None:
             if image.get("state") not in ("present", "absent"):
@@ -88,6 +106,8 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
         newest = max((v for v in (parse_version(t[1:]) for t in tags if t.startswith("v")) if v), default=None)
         if newest is not None and parse_version(version) <= newest:
             return out("refuse", "version_not_newer")
+        if not pull:
+            return out("refuse", "not_a_merged_pull_request")
     else:
         return out("refuse", "unsupported_event")
     for name in REQUIRED_CHECKS:
@@ -111,6 +131,7 @@ def main(argv=None):
     ap.add_argument("--checks", required=True, help="JSON file: GitHub check-runs response for --sha")
     ap.add_argument("--image-state", choices=("present", "absent", "uncertain"))
     ap.add_argument("--image-revision")
+    ap.add_argument("--pulls", help="JSON file: GitHub response of commits/{sha}/pulls")
     a = ap.parse_args(argv)
     version = json.loads(git("show", a.sha + ":plugin.json")).get("version")
     try:
@@ -129,13 +150,19 @@ def main(argv=None):
     checks = {}
     for run in runs:
         checks.setdefault(run.get("name"), []).append(run.get("conclusion") if run.get("status") == "completed" else "pending")
+    pull = None
+    if a.pulls:
+        with open(a.pulls) as f:
+            pull = merged_pull(json.load(f), a.sha)
     d = decide(version=version, sha=a.sha, main_head=main_head, tags=tags, checks=checks,
                event=a.event, tag_ref=a.tag_ref, on_main=on_main, bumped=bumped,
-               image=None if a.image_state is None else {"state": a.image_state, "revision": a.image_revision})
+               image=None if a.image_state is None else {"state": a.image_state, "revision": a.image_revision},
+               pull=pull)
     # Only validated values reach $GITHUB_OUTPUT (no newline injection from plugin.json).
     good = parse_version(version) is not None and SHA.fullmatch(a.sha or "")
     print(f"action={d['action'] if good else 'refuse'}\nreason={d['reason']}\ntag={d['tag'] if good else ''}\n"
-          f"version={version if good else ''}\nsha={a.sha if good else ''}")
+          f"version={version if good else ''}\nsha={a.sha if good else ''}\n"
+          f"pull={pull['number'] if good and pull else ''}\npull_head={pull['head'] if good and pull else ''}")
     return 1 if d["action"] == "refuse" else 0
 
 

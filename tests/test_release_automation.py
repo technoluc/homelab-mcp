@@ -21,7 +21,7 @@ GREEN = {"checks": ["success"], "scan": ["success", "success"]}
 
 def plan(**kw):
     args = dict(version="0.13.2", sha=A, main_head=A, tags={"v0.13.1": B, "v0.13.0": C}, checks=GREEN,
-                event="workflow_run", tag_ref=None, on_main=True)
+                event="workflow_run", tag_ref=None, on_main=True, pull={"number": 7, "head": B})
     args.update(kw)
     return rp.decide(**args)
 
@@ -85,7 +85,7 @@ class ReleasePlanTests(unittest.TestCase):
 
     def test_manual_tag_fallback_must_match_exactly(self):
         tags = {"v0.13.2": A, "v0.13.1": B}
-        self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags=tags)["action"], "release")
+        self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags=tags)["reason"], "registry_uncertain")
         self.assertEqual(plan(event="push", tag_ref="v0.13.3", tags=tags)["reason"], "tag_does_not_match_version")
         self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags={"v0.13.2": C})["reason"], "tag_not_at_commit")
 
@@ -122,13 +122,41 @@ class OwnerTagRunTests(unittest.TestCase):
         self.assertEqual(self.tag_plan({"state": "present", "revision": None})["reason"], "tag_and_image_disagree")
         self.assertEqual(self.tag_plan({"state": "uncertain", "revision": None})["reason"], "registry_uncertain")
 
-    def test_manual_tag_without_image_still_publishes_behind_the_approval(self):
-        self.assertEqual(self.tag_plan({"state": "absent", "revision": None})["action"], "release")
-        self.assertEqual(self.tag_plan(None)["action"], "release")
+    def test_a_tag_never_publishes_on_its_own(self):
+        # Without a release image of the tagged commit a tag run is refused, never a publication.
+        self.assertEqual(self.tag_plan({"state": "absent", "revision": None}),
+                         {"action": "refuse", "reason": "tag_without_release_image", "tag": "v0.13.2"})
+        self.assertEqual(self.tag_plan(None)["reason"], "registry_uncertain")
+        for image in ({"state": "absent"}, {"state": "present", "revision": A}, {"state": "uncertain"}, None):
+            self.assertNotEqual(self.tag_plan(image)["action"], "release")
 
     def test_tag_rules_still_come_first(self):
         self.assertEqual(plan(event="push", tag_ref="v0.13.2", tags={"v0.13.2": C},
                               image={"state": "present", "revision": A})["reason"], "tag_not_at_commit")
+
+
+class MergedPullRequestTests(unittest.TestCase):
+    """The owner's release decision is the merge of the release pull request."""
+
+    def pr(self, **kw):
+        p = {"number": 7, "merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": A,
+             "base": {"ref": "main"}, "head": {"sha": B}}
+        p.update(kw)
+        return p
+
+    def test_only_the_merge_commit_of_a_merged_pull_request_into_main(self):
+        self.assertEqual(rp.merged_pull([self.pr()], A), {"number": 7, "head": B})
+        for bad in ({"merged_at": None}, {"merge_commit_sha": C}, {"base": {"ref": "other"}},
+                    {"head": {"sha": "x"}}, {"number": "7"}):
+            self.assertIsNone(rp.merged_pull([self.pr(**bad)], A), bad)
+        self.assertIsNone(rp.merged_pull({"message": "Not Found"}, A))
+        self.assertIsNone(rp.merged_pull([], A))
+
+    def test_a_merge_run_without_a_merged_pull_request_is_refused(self):
+        self.assertEqual(plan(pull=None)["reason"], "not_a_merged_pull_request")
+        # Skips stay skips: an ordinary main commit needs no pull request record.
+        self.assertEqual(plan(pull=None, version="0.13.1", tags={"v0.13.1": B}, bumped=False)["reason"],
+                         "no_version_bump")
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -368,6 +396,14 @@ class WorkflowHardeningTests(unittest.TestCase):
         self.assertIn('registry_state.py "$IMAGE:$TAG"', plan)
         self.assertIn('if [ "$state" != present ]; then', plan)
         self.assertIn('verify_release_image.py --sha "$SHA"', plan)  # wrong identity fails too
+
+    def test_the_plan_binds_the_merged_pull_request(self):
+        t = self.text("release.yml")
+        plan = t[t.index("  plan:"):t.index("  publish:")]
+        self.assertIn("pull-requests: read", plan)
+        self.assertIn('commits/${SHA}/pulls', plan)
+        self.assertIn('extra="--pulls $RUNNER_TEMP/pulls.json"', plan)
+        self.assertIn('"reviewed_head": os.environ["PULL_HEAD"]', t)
 
     def test_an_uncertain_lookup_never_builds(self):
         t = self.text("release.yml")

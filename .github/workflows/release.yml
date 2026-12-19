@@ -1,8 +1,10 @@
 # Release pipeline (E6a). A release is requested by merging a version bump (plugin.json)
-# to main; nobody pushes a tag by hand. After CI passes on main, `plan` decides with exact
-# SHA, check, tag and registry rules (scripts/release_plan.py). `publish` waits for an
-# approval in the protected "release" environment (required reviewer: the owner), builds
-# the image and verifies the published digest against the commit. The verified image
+# to main through a pull request; nobody pushes a tag by hand. After CI passes on main,
+# `plan` decides with exact SHA, check, tag, registry and pull request rules
+# (scripts/release_plan.py): only the merge commit of a merged pull request is published,
+# and a tag run never publishes (it verifies an existing image or refuses). `publish` runs
+# in the "release" environment (deployment branch main; any reviewer rule configured there
+# applies), builds the image and verifies the published digest against the commit. The verified image
 # vX.Y.Z and the release manifest are the release record; the automation creates no git
 # tag (v* tag creation stays administrator-only, no extra credential). `github_release`
 # then drafts the GitHub Release for the exact commit; publishing that draft (owner) creates
@@ -32,12 +34,15 @@ jobs:
     permissions:
       contents: read
       checks: read
+      pull-requests: read
     outputs:
       action: ${{ steps.plan.outputs.action }}
       tag: ${{ steps.plan.outputs.tag }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       reason: ${{ steps.plan.outputs.reason }}
+      pull: ${{ steps.plan.outputs.pull }}
+      pull_head: ${{ steps.plan.outputs.pull_head }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -63,7 +68,13 @@ jobs:
             [ "$open" = 0 ] && break
             sleep 20
           done
-          if [ "$EVENT" = push ]; then extra="--tag-ref $TAG_REF"; else extra=""; fi
+          if [ "$EVENT" = push ]; then
+            extra="--tag-ref $TAG_REF"
+          else
+            # The owner's release decision is the merge of the pull request: publish only its merge commit.
+            gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls" > "$RUNNER_TEMP/pulls.json"
+            extra="--pulls $RUNNER_TEMP/pulls.json"
+          fi
           # The release record is the verified image vX.Y.Z (the automation creates no git tags).
           version=$(git show "$SHA:plugin.json" | python3 -c 'import json,re,sys; v=json.load(sys.stdin).get("version",""); print(v if isinstance(v,str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",v) else "")')
           if [ -n "$version" ]; then
@@ -100,8 +111,11 @@ jobs:
           PLAN_ACTION: ${{ steps.plan.outputs.action }}
           PLAN_REASON: ${{ steps.plan.outputs.reason }}
           PLAN_TAG: ${{ steps.plan.outputs.tag }}
+          PLAN_PULL: ${{ steps.plan.outputs.pull }}
+          PLAN_PULL_HEAD: ${{ steps.plan.outputs.pull_head }}
         run: |
           echo "Release plan for $PLAN_SHA: $PLAN_ACTION ($PLAN_REASON) $PLAN_TAG" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PLAN_PULL" ]; then echo "Merge of pull request #$PLAN_PULL at reviewed head $PLAN_PULL_HEAD" >> "$GITHUB_STEP_SUMMARY"; fi
 
   publish:
     needs: plan
@@ -190,6 +204,8 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
           VERSION: ${{ needs.plan.outputs.version }}
+          PULL: ${{ needs.plan.outputs.pull }}
+          PULL_HEAD: ${{ needs.plan.outputs.pull_head }}
         run: |
           set -eu
           python3 - <<'EOF' > release-manifest.json
@@ -200,6 +216,7 @@ jobs:
           print(json.dumps({"version": os.environ["VERSION"], "tag": os.environ["TAG"], "commit": os.environ["SHA"],
                             "image": os.environ["IMAGE"] + "@" + os.environ["DIGEST"], "digest": os.environ["DIGEST"],
                             "platforms": v["platforms"], "verification": "passed",
+                            "pull_request": int(os.environ["PULL"]), "reviewed_head": os.environ["PULL_HEAD"],
                             "git_tag": "created by the owner when publishing the draft GitHub Release (v* tag creation stays administrator-only); the image tag and this manifest are the release record",
                             "run": os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]},
                            indent=2, sort_keys=True))
