@@ -199,22 +199,75 @@ class LiveSessionProofTests(unittest.TestCase):
         self.assertTrue(g.connection_seen(few, conn))  # a few parallel sessions are normal
 
     def test_host_session_parsing_and_failures(self):
-        ok = {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\n"}
+        nonce = "0123456789abcdef0123456789abcdef"
+        ok = {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\npid 4711\n"}
         with patch("core.run", return_value=ok) as run:
-            self.assertEqual(g.basis_session("configured:node-c"), {"conn": CONN, "boot": BOOT})
-        self.assertEqual(run.call_args.args, ("node-c", g.SESSION_ARGV))
+            self.assertEqual(g.basis_session("configured:node-c", nonce), {"conn": CONN, "boot": BOOT, "pid": 4711})
+        self.assertEqual(run.call_args.args, ("node-c", ["sh", "-c", g.SESSION_SCRIPT, "mcp-proof-" + nonce]))
+        # An SSH server that reports no connection (Tailscale SSH may not) leaves only the process proof.
+        with patch("core.run", return_value={"exit_code": 0, "output": "\n" + BOOT + "\npid 4711\n"}):
+            self.assertEqual(g.basis_session("configured:node-c", nonce), {"conn": None, "boot": BOOT, "pid": 4711})
         for bad in ({"exit_code": 1, "output": ok["output"]}, {"exit_code": 0, "output": BOOT + "\n"},
-                    {"exit_code": 0, "output": "192.0.2.10 x 192.0.2.50 22\n" + BOOT + "\n"},
-                    {"exit_code": 0, "output": "a;b 1 c 2\n" + BOOT + "\n"}):
+                    {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\n"},
+                    {"exit_code": 0, "output": "192.0.2.10 x 192.0.2.50 22\n" + BOOT + "\npid 4711\n"},
+                    {"exit_code": 0, "output": "a;b 1 c 2\n" + BOOT + "\npid 4711\n"},
+                    {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\npid 0\n"},
+                    {"exit_code": 0, "output": "192.0.2.10 50022 192.0.2.50 22\n" + BOOT + "\npid x\n"}):
             with patch("core.run", return_value=bad):
-                self.assertIsNone(g.basis_session("configured:node-c"), bad)
+                self.assertIsNone(g.basis_session("configured:node-c", nonce), bad)
         with patch("core.run", side_effect=sqlite3.OperationalError("locked")):
-            self.assertIsNone(g.basis_session("configured:node-c"))
-        self.assertIsNone(g.basis_session("other:x"))
+            self.assertIsNone(g.basis_session("configured:node-c", nonce))
+        self.assertIsNone(g.basis_session("other:x", nonce))
+        with self.assertRaises(ValueError):
+            g.session_argv("'; rm -rf /")
 
     def test_session_script_is_fixed_and_reads_only(self):
-        self.assertEqual(g.SESSION_ARGV[:2], ["sh", "-c"])
-        self.assertNotIn("sudo", g.SESSION_ARGV[2])
-        self.assertIn('"$SSH_CONNECTION"', g.SESSION_ARGV[2])
+        argv = g.session_argv("0123456789abcdef0123456789abcdef")
+        self.assertEqual(argv[:3], ["sh", "-c", g.SESSION_SCRIPT])
+        self.assertNotIn("sudo", g.SESSION_SCRIPT)
+        self.assertIn('"$SSH_CONNECTION"', g.SESSION_SCRIPT)
+        self.assertIn('echo "pid $$"', g.SESSION_SCRIPT)
         import proxmox_ops
         self.assertTrue(any(r.fullmatch("\x00".join(g.CONN_ARGV)) for r in proxmox_ops.QGA_EXEC))
+        self.assertTrue(any(r.fullmatch("\x00".join(g.PROC_ARGV)) for r in proxmox_ops.QGA_EXEC))
+        self.assertFalse(any(r.fullmatch("pgrep\x00-af\x00.") for r in proxmox_ops.QGA_EXEC))  # fixed pattern only
+
+    def test_process_matching(self):
+        n = "0123456789abcdef0123456789abcdef"
+        line = "4711 sh -c %s mcp-proof-%s\n" % (g.SESSION_SCRIPT, n)
+        self.assertTrue(g.process_seen(line, n, 4711))
+        self.assertTrue(g.process_seen("4700 sh -c x mcp-proof-ffffffffffffffffffffffffffffffff\n" + line, n, 4711))  # parallel proof
+        self.assertFalse(g.process_seen(line, n, 4712))  # nested container: another PID namespace
+        self.assertFalse(g.process_seen(line, "f" * 32, 4711))  # stale or guessed nonce
+        self.assertFalse(g.process_seen(line * 2, n, 4711))  # duplicated line
+        self.assertFalse(g.process_seen(line.replace(n, n + "0"), n, 4711))
+        self.assertFalse(g.process_seen("x\n" * 70 + line, n, 4711))  # flood
+        self.assertFalse(g.process_seen("", n, 4711))
+
+    def test_tailscale_ssh_host_is_proven_by_its_session_process(self):
+        # Tailscale SSH serves the session from tailscaled: no kernel socket on :22, so `ss` shows nothing,
+        # but the session's own process carries the nonce and the PID the host reports.
+        n = "0123456789abcdef0123456789abcdef"
+        procs = "4711 sh -c %s mcp-proof-%s\n" % (g.SESSION_SCRIPT, n)
+        guest = Guest(sessions="", procs=procs)
+        with patch("secrets.token_hex", return_value=n):
+            r = check(guest, 'failed_units', prebind=False)
+        self.assertEqual((r['status'], r['identity']['state']), ('ok', 'identity_verified'), r)
+        self.assertEqual(self.stored(), [118])
+
+    def test_a_process_with_another_pid_or_nonce_proves_nothing(self):
+        n = "0123456789abcdef0123456789abcdef"
+        for procs in ("4712 sh -c x mcp-proof-%s\n" % n, "4711 sh -c x mcp-proof-%s\n" % ("e" * 32)):
+            g._clear_bindings()
+            with patch("secrets.token_hex", return_value=n):
+                r = check(Guest(sessions="", procs=procs), 'failed_units', prebind=False)
+            self.assertEqual(r['identity']['state'], 'verification_pending', procs)
+            self.assertEqual(self.stored(), [])
+
+    def test_a_process_on_another_boot_still_refutes(self):
+        n = "0123456789abcdef0123456789abcdef"
+        procs = "4711 sh -c x mcp-proof-%s\n" % n
+        with patch("secrets.token_hex", return_value=n):
+            r = check(Guest(sessions="", procs=procs), 'failed_units', prebind=False,
+                      host_boot='7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918')
+        self.assertEqual(r['identity']['state'], 'identity_mismatch')

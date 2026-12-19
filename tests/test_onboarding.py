@@ -51,6 +51,8 @@ class OnboardGuest(Guest):
                 self.pending = (0, self.host_key + ' root@fresh-vm\n')
             elif cmd == g.CONN_ARGV:
                 self.pending = (0, SS_SESSION)
+            elif cmd == g.PROC_ARGV:
+                self.pending = (1, '')
             elif cmd == g.HOST_KEY_ARGV:
                 self.pending = (0, self.host_key + ' root@fresh-vm\n' + self.boot + '\n')
             else:
@@ -109,8 +111,8 @@ class Base(unittest.TestCase):
             words = shlex.split(command)
             if command == 'true':
                 return subprocess.CompletedProcess(argv, 0, b'', b'')
-            if command == shlex.join(g.SESSION_ARGV):
-                return subprocess.CompletedProcess(argv, 0, ('192.0.2.10 50022 192.0.2.50 22\n' + BOOT + '\n').encode(), b'')
+            if words[:3] == ['sh', '-c', g.SESSION_SCRIPT] and len(words) == 4 and words[3].startswith(g.PROOF_TAG):
+                return subprocess.CompletedProcess(argv, 0, ('192.0.2.10 50022 192.0.2.50 22\n' + BOOT + '\npid 4711\n').encode(), b'')
             if words[:4] == ['grep', '-c', '-F', '--']:
                 r = real_run(['grep', '-c', '-F', '--', words[4], str(self.home / words[5])], capture_output=True)
                 return subprocess.CompletedProcess(argv, r.returncode, r.stdout, b'')

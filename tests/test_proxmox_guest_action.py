@@ -21,7 +21,7 @@ class ActionGuest(Guest):
         self.current = None
 
     def run(self, host, args, timeout=30):
-        if self.key_read or self.conn_read or (args[1] == 'create' and args[3:-2][1::2] in (g.HOST_KEY_ARGV, g.CONN_ARGV)):
+        if self.key_read or self.conn_read or self.proc_read or (args[1] == 'create' and args[3:-2][1::2] in (g.HOST_KEY_ARGV, g.CONN_ARGV, g.PROC_ARGV)):
             return super().run(host, args, timeout)  # identity re-verification read
         if args[1] == 'create' and args[2].endswith('/agent/exec'):
             self.runs.append(args)
@@ -54,7 +54,7 @@ class Base(unittest.TestCase):
         self.enterContext(patch.object(g, 'POLL_SECONDS', 0))
         self.enterContext(patch.object(g, 'configured_host_keys', return_value=[KEY_BLOB]))
         self.enterContext(patch.object(g, 'SESSION_SETTLE', 0))
-        self.enterContext(patch.object(g, 'basis_session', return_value={'conn': CONN, 'boot': BOOT}))
+        self.enterContext(patch.object(g, 'basis_session', return_value={'conn': CONN, 'boot': BOOT, 'pid': 4711}))
         bound()  # identity verified earlier; the identity tests cover verification itself
 
     def guest_env(self, guest, **env):
