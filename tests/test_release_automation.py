@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import registry_state as rs  # noqa: E402
 import release_plan as rp  # noqa: E402
 import stale_probe_refs as sp  # noqa: E402
 import verify_release_image as vi  # noqa: E402
@@ -30,8 +31,8 @@ class ReleasePlanTests(unittest.TestCase):
         self.assertEqual(plan(), {"action": "release", "reason": "ready", "tag": "v0.13.2"})
 
     def test_ordinary_main_push_is_skipped_not_refused(self):
-        self.assertEqual(plan(version="0.13.1")["action"], "skip")
-        self.assertEqual(plan(version="0.13.1")["reason"], "no_version_bump")
+        self.assertEqual(plan(version="0.13.1", bumped=False)["action"], "skip")
+        self.assertEqual(plan(version="0.13.1", bumped=False)["reason"], "no_version_bump")
         self.assertEqual(plan(version="0.13.1", sha=B, main_head=B)["reason"], "already_released")
 
     def test_fail_closed_cases(self):
@@ -50,6 +51,15 @@ class ReleasePlanTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 d = plan(**kw)
                 self.assertEqual((d["action"], d["reason"]), ("refuse", reason))
+
+    def test_existing_tag_on_another_commit_never_hides_a_version_bump(self):
+        tags = {"v0.13.2": C, "v0.13.1": B}
+        # A bump commit whose tag already names another commit (squatted/stale): refused, never "nothing to do".
+        self.assertEqual(plan(tags=tags), {"action": "refuse", "reason": "tag_exists_at_another_commit", "tag": "v0.13.2"})
+        # A later ordinary commit with the same, released version stays a quiet skip.
+        self.assertEqual(plan(tags=tags, bumped=False)["reason"], "no_version_bump")
+        # The same commit: already released; the workflow then verifies the existing image's identity.
+        self.assertEqual(plan(tags={"v0.13.2": A, "v0.13.1": B})["reason"], "already_released")
 
     def test_only_the_version_bump_commit_is_released(self):
         # A later commit on main that still carries the unreleased version is refused (review M4).
@@ -78,6 +88,26 @@ def index(platforms=("amd64", "arm64"), attest=True):
 def images(sha=A):
     cfg = {"config": {"Labels": {"org.opencontainers.image.revision": sha}, "Env": ["HOMELAB_SOFTWARE_COMMIT=" + sha]}}
     return {"linux/amd64": cfg, "linux/arm64": cfg}
+
+
+class RegistryStateTests(unittest.TestCase):
+    """An unclear registry lookup must never look like "absent" (that would rebuild and overwrite)."""
+    D = "sha256:" + "d" * 64
+
+    def test_classification(self):
+        self.assertEqual(rs.classify(0, '{"digest": "%s"}' % self.D, ""), ("present", self.D))
+        self.assertEqual(rs.classify(1, "", "ERROR: ghcr.io/o/homelab-mcp:v0.13.2: not found"), ("absent", None))
+        self.assertEqual(rs.classify(1, "", "MANIFEST_UNKNOWN: manifest unknown"), ("absent", None))
+        for stderr in ("unauthorized: authentication required", "denied: not found or denied", "dial tcp: i/o timeout",
+                       "toomanyrequests: rate limit", "", "unexpected EOF"):
+            with self.subTest(stderr=stderr):
+                self.assertEqual(rs.classify(1, "", stderr)[0], "uncertain")
+        for stdout in ("", "{}", '{"digest": "latest"}', "not json"):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(rs.classify(0, stdout, "")[0], "uncertain")
+
+    def test_refuses_odd_references(self):
+        self.assertEqual(rs.main(["ghcr.io/o/x:v1;rm -rf /"]), 2)
 
 
 class VerifyImageTests(unittest.TestCase):
@@ -237,10 +267,27 @@ class WorkflowHardeningTests(unittest.TestCase):
         self.assertIn("group: release-plan-${{ github.event.workflow_run.head_sha || github.sha }}", t)
         self.assertIn("group: release-publish", t)
 
-    def test_a_tag_without_release_image_fails_the_plan(self):
+    def test_a_tag_without_a_verified_release_image_fails_the_plan(self):
         t = self.text("release.yml")
-        self.assertIn("steps.plan.outputs.reason == 'already_released'", t)
-        self.assertIn('docker buildx imagetools inspect "$IMAGE:$TAG"', t)
+        plan = t[t.index("  plan:"):t.index("  publish:")]
+        self.assertIn("steps.plan.outputs.reason == 'already_released'", plan)
+        self.assertIn('registry_state.py "$IMAGE:$TAG"', plan)
+        self.assertIn('if [ "$state" != present ]; then', plan)
+        self.assertIn('verify_release_image.py --sha "$SHA"', plan)  # wrong identity fails too
+
+    def test_an_uncertain_lookup_never_builds(self):
+        t = self.text("release.yml")
+        publish = t[t.index("  publish:"):]
+        step = publish[publish.index("id: existing"):publish.index("id: build")]
+        self.assertIn('registry_state.py "$IMAGE:$TAG"', step)
+        self.assertIn("absent) ;;", step)
+        self.assertIn("exit 1 ;;", step)
+
+    def test_housekeeping_deletes_only_after_owner_acceptance(self):
+        t = self.text("housekeeping.yml")
+        self.assertIn("DELETE_ACCEPTED: ${{ vars.HOUSEKEEPING_DELETE }}", t)
+        self.assertIn("DRY_RUN=true", t)
+        self.assertIn('if [ "$DELETE_ACCEPTED" = true ]; then', t)
 
     def test_actions_are_pinned_to_commits(self):
         import re

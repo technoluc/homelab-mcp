@@ -48,8 +48,15 @@ def decide(*, version, sha, main_head, tags, checks, event, tag_ref=None, on_mai
             return out("refuse", "tag_not_at_commit")
     elif event == "workflow_run":
         if tag in tags:
-            # Version unchanged since its release (an ordinary main push) or already released.
-            return out("skip", "already_released" if tags[tag] == sha else "no_version_bump")
+            if tags[tag] == sha:
+                # Released before: the workflow then verifies the existing image's identity and
+                # fails loudly when it is missing or belongs to another commit.
+                return out("skip", "already_released")
+            if bumped:
+                # A version bump whose tag already names another commit (squatted or stale tag):
+                # never treated as "nothing to do".
+                return out("refuse", "tag_exists_at_another_commit")
+            return out("skip", "no_version_bump")
         if sha != main_head:
             return out("refuse", "main_moved")
         if not bumped:

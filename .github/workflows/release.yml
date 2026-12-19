@@ -62,17 +62,26 @@ jobs:
           done
           if [ "$EVENT" = push ]; then extra="--tag-ref $TAG_REF"; else extra=""; fi
           python3 scripts/release_plan.py --sha "$SHA" --event "$EVENT" $extra --checks "$RUNNER_TEMP/checks.json" | tee -a "$GITHUB_OUTPUT"
-      - name: An existing release tag must have its release image (no squatted tag goes unnoticed)
+      - name: An existing release tag must carry its verified release image
         if: steps.plan.outputs.action == 'skip' && steps.plan.outputs.reason == 'already_released'
         env:
           TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.sha }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/homelab-mcp
         run: |
           set -eu
-          if ! docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG exists at this commit but no release image $IMAGE:$TAG was published: inspect who created the tag." >> "$GITHUB_STEP_SUMMARY"
+          out=$(python3 scripts/registry_state.py "$IMAGE:$TAG")
+          state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
+          digest=$(printf '%s\n' "$out" | sed -n 's/^digest=//p')
+          if [ "$state" != present ]; then
+            echo "Tag $TAG is at this commit but its release image is $state (missing, or the lookup failed): inspect who created the tag." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" > "$RUNNER_TEMP/index.json"
+          docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Image}}' > "$RUNNER_TEMP/images.json"
+          # Same checks as after a publication: platforms, provenance and the commit identity.
+          python3 scripts/verify_release_image.py --sha "$SHA" --digest "$digest" --tag-digest "$digest" \
+            --index "$RUNNER_TEMP/index.json" --images "$RUNNER_TEMP/images.json"
       - name: Summary
         env:
           PLAN_SHA: ${{ steps.plan.outputs.sha }}
@@ -128,10 +137,19 @@ jobs:
         id: existing
         run: |
           set -eu
-          if digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])'); then
-            echo "digest=$digest" >> "$GITHUB_OUTPUT"
-            echo "Image $IMAGE:$TAG already exists ($digest): verifying it, no rebuild." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          out=$(python3 scripts/registry_state.py "$IMAGE:$TAG")
+          state=$(printf '%s\n' "$out" | sed -n 's/^state=//p')
+          case "$state" in
+            present)
+              digest=$(printf '%s\n' "$out" | sed -n 's/^digest=//p')
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+              echo "Image $IMAGE:$TAG already exists ($digest): verifying it, no rebuild." >> "$GITHUB_STEP_SUMMARY" ;;
+            absent) ;;
+            *)
+              # Never build (and possibly overwrite an existing release image) on an unclear lookup.
+              echo "Registry lookup for $IMAGE:$TAG is uncertain: nothing built or pushed; re-run later." >> "$GITHUB_STEP_SUMMARY"
+              exit 1 ;;
+          esac
       - id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

@@ -2,7 +2,8 @@
 # every commit beyond the other branches is patch-identical to one elsewhere or only
 # changes the CI push trigger line (scripts/stale_probe_refs.py). Branches with an open
 # pull request are kept. CI evidence stays: Actions runs are not deleted with a branch.
-# The step summary lists each deleted branch with its last commit.
+# The step summary lists each deleted branch with its last commit. Deletion is off until the
+# owner sets the repository variable HOUSEKEEPING_DELETE=true after accepting a dry run.
 name: housekeeping
 on:
   schedule:
@@ -36,12 +37,21 @@ jobs:
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           python3 scripts/stale_probe_refs.py --prefix claude/ci-probe- > "$RUNNER_TEMP/redundant.txt"
           cat "$RUNNER_TEMP/redundant.txt"
-      - name: Delete (scheduled run, or a manual run with dry_run off)
+      - name: Delete (only after the owner accepted the policy; dry run otherwise)
         env:
           GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          EVENT: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          DELETE_ACCEPTED: ${{ vars.HOUSEKEEPING_DELETE }}
         run: |
           set -eu
+          # Deletion needs the repository variable HOUSEKEEPING_DELETE=true (one-time owner acceptance)
+          # and, for a manual run, dry_run unticked. Everything else only lists.
+          DRY_RUN=true
+          if [ "$DELETE_ACCEPTED" = true ]; then
+            if [ "$EVENT" = schedule ] || { [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_DRY_RUN" = false ]; }; then DRY_RUN=false; fi
+          fi
+          echo "dry run: $DRY_RUN" >> "$GITHUB_STEP_SUMMARY"
           echo "### Probe branch housekeeping" >> "$GITHUB_STEP_SUMMARY"
           while read -r branch sha; do
             [ -n "$branch" ] || continue
