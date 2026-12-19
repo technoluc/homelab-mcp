@@ -122,6 +122,7 @@ def compare(golden, current):
 
 ADDITIONS_ALLOWED = {
     # "approval_path:<tool>": "reason",
+    "approval_path:homelab_overview": "direct: read-only composite of the stored snapshot and the job ledger, no SSH, no card",
 }
 
 

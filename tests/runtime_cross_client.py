@@ -4,6 +4,7 @@ Text-only clients (Codex, Claude Code, generic MCP clients) and widget clients
 (ChatGPT) use the same backend, ledger and human-only approval paths. Only the
 presentation differs. Disposable ledger; no worker, SSH or network.
 """
+import json
 import os
 import tempfile
 import threading
@@ -62,6 +63,23 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                 state["active"] -= 1
             return value(*args)
         return call, state
+
+    async def test_homelab_overview_is_compact_read_only_and_cardless_for_every_client(self):
+        # v0.15 E4: one call instead of auth_check + infra_health + infra_inventory + approval_inbox + jobs_list.
+        import core
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "homelab_overview")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema.get("properties", {})), set())
+                    with patch.object(core, "run", side_effect=AssertionError("no SSH")):
+                        result = (await client.call_tool("homelab_overview", {})).structured_content
+                    self.assertEqual(set(result), {"schema", "identity", "note", "snapshot", "work"} | ({"cup"} if "cup" in result else set()))
+                    self.assertIn(result["snapshot"]["status"], ("unavailable", "ok", "partial"))
+                    self.assertEqual(set(result["work"]), {"pending_approvals", "queued", "executing", "open_approvals", "more_open_approvals"})
+                    self.assertNotIn("approval_url", str(result))
+                    self.assertLess(len(json.dumps(result)), 4000)
 
     async def test_v015_parallel_reads_keep_results_and_sequential_fallback(self):
         """E2: managed-host reads run concurrently with identical results; other hosts stay sequential."""

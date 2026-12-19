@@ -451,6 +451,33 @@ def infra_health()->dict:
     """Summarize snapshot collection gaps and observed warnings, not an end-to-end health verdict."""
     return with_auto_refresh(infra_ops.health())
 
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def homelab_overview()->dict:
+    """One compact read-only status in a single call: software and configuration identity, snapshot age and collection status, warning counts, CUP freshness and update counts, and pending/queued/executing work with the open approvals. Reads the stored snapshot and the job ledger only: no SSH, no card, no refresh (a very old snapshot starts the usual background read-only refresh). Use infra_health, infra_inventory, approval_inbox or jobs_list for details."""
+    return overview()
+
+def overview()->dict:
+    out={'schema':1,'identity':release_identity(),'note':'Compact view of existing read-only sources; not an end-to-end health verdict.'}
+    try:
+        h=with_auto_refresh(infra_ops.health())
+        cup=h.get('cup_freshness',{})
+        out['snapshot']={'status':h.get('status'),'infrastructure_status':h.get('infrastructure_status'),
+                         'age_seconds':h.get('age_seconds'),'stale':h.get('stale'),'counts':h.get('counts'),
+                         'warning_counts':h.get('warning_counts'),'refresh_hint':h.get('refresh_hint'),
+                         'background_refresh':h.get('background_refresh')}
+        out['cup']={'source':cup.get('source'),'scan_mode':cup.get('scan_mode'),'last_updated':cup.get('last_updated'),
+                    'age_seconds':cup.get('age_seconds'),'stale':cup.get('stale'),'status':cup.get('status'),
+                    'container_counts':h.get('container_cup_counts')}
+    except ValueError as exc:
+        out['snapshot']={'status':'unavailable','reason':str(exc)[:200]}
+    inbox=core.job_inbox('pending',0)
+    sched=inbox.get('scheduler',{})
+    out['work']={'pending_approvals':sched.get('pending_count'),'queued':sched.get('queued_count'),'executing':sched.get('active_count'),
+                 'open_approvals':[{k:r.get(k) for k in ('id','host','action','expires','state')} for r in inbox.get('rows',[])[:5]],
+                 'more_open_approvals':max(0,(inbox.get('total') or 0)-5)}
+    return out
+
 def with_auto_refresh(result:dict)->dict:
     """Very old snapshots start a background read-only refresh; the result keeps its real age."""
     state=infra_ops.auto_refresh_if_old()

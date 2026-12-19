@@ -68,6 +68,7 @@ TEXT_CHANGES_ALLOWED = {
 # Additive surface reviewed for this candidate: "tool:<name>", "prompt:<name>", "resource:<uri>" -> reason.
 # A new tool, prompt or resource without an entry fails, so nothing is added silently.
 ADDITIONS_ALLOWED = {
+    "tool:homelab_overview": "v0.15 E4: one compact read-only status from the stored snapshot and job ledger (no SSH, no card); replaces five status calls",
 }
 
 
