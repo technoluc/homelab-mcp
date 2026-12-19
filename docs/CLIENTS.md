@@ -27,6 +27,15 @@ in [`server.py`](../server.py). Tests: `tests/test_client_compat.py`,
 | ChatGPT file params (`file_upload`, `ssh_exec_file`) | yes | no (ChatGPT-only parameter type) | no |
 | Native output/file parts (`resource_link`) | yes | capability-dependent | capability-dependent |
 
+Observed 2026-12-18 (v0.13.1, `auth_check` from a ChatGPT conversation): ChatGPT
+reported a `clientInfo` that maps to `codex` and announced the UI extension. The
+widget card rendered and was approved, and ChatGPT followed with `job_wait` and continued
+by itself; the card's report box was off by default (codex family). One follow-up
+path, no extra card. This is the documented behaviour for a non-ChatGPT label; the
+owner can tick the report box on a card. Earlier (2026-12-17) ChatGPT was labelled
+`chatgpt` and the card's automatic report applied. The server keeps classifying by
+the fixed labels only; it does not treat every `openai/*` request as ChatGPT.
+
 Evidence for the coding clients: real CLI binaries against the production
 `server.py` over HTTPS on a local machine with a disposable ledger and a
 simulated OIDC issuer (not Authentik). Claude Code completed CIMD + owner consent
@@ -46,7 +55,13 @@ environment).
   code means `chatgpt,claude-code,codex`. `claude` adds Claude web/desktop custom
   connectors (CIMD `https://claude.ai/oauth/mcp-oauth-client-metadata`, redirect
   `https://claude.ai/api/mcp/auth_callback`). Unknown or empty explicit values fail closed at startup.
-  `chatgpt` alone restores the previous behaviour.
+  `chatgpt` alone restores the previous behaviour. `openbot` (opt-in) adds OpenBot
+  0.92.x: loopback `/mcp-auth` and `/callback` on any port only (its web return pages
+  are not admitted until a need is shown). OpenBot registers by DCR
+  and, after a refusal (HTTP 400 `invalid_redirect_uri`), only retries other host
+  spellings, so without this family it reports that the login server does not accept it.
+- A refused registration is logged once, redacted: `OAuth client registration refused:
+  error=<code> redirect=<class>` (for example `loopback /mcp-auth`); no body or credential.
 - Loopback redirects only reach a process on the owner's own computer. Authentik
   owner login, owner consent screen, PKCE (S256) and the owner subject check stay
   mandatory for every client.

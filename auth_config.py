@@ -1,4 +1,6 @@
 """Dedicated Authentik OAuth configuration. Fail closed on missing settings."""
+import json
+import logging
 import os
 import time
 import math
@@ -331,7 +333,11 @@ class FamilyOAuthProxy(OAuthProxy):
         out = []
         replaced = 0
         for route in routes:
-            if getattr(route, "path", None) == "/revoke":
+            if getattr(route, "path", None) == "/register" and getattr(route, "app", None) is not None:
+                out.append(Route("/register", RegistrationRefusalLog(route.app),
+                    methods=route.methods or ["POST", "OPTIONS"], name=route.name,
+                    include_in_schema=route.include_in_schema))
+            elif getattr(route, "path", None) == "/revoke":
                 replaced += 1
                 app = RequestBodyLimitMiddleware(request_response(revoke), 32768)
                 app = CORSMiddleware(app, allow_origins=["*"],
@@ -346,6 +352,86 @@ class FamilyOAuthProxy(OAuthProxy):
         if replaced != 1:
             raise RuntimeError("Unexpected FastMCP revocation route contract")
         return out
+
+
+_registration_log = logging.getLogger("homelab_mcp.oauth")
+
+
+def redirect_class(uri):
+    """Fixed, redacted description of a refused redirect URI: no query, no user part,
+    no private address or port; public HTTPS hosts and loopback paths only."""
+    if not isinstance(uri, str) or len(uri) > 2048:
+        return "invalid"
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return "invalid"
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    path = parts.path if len(parts.path) <= 64 and all(c.isalnum() or c in "/-_." for c in parts.path) else "<path>"
+    if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return "loopback " + path
+    if scheme == "https" and host:
+        import ipaddress
+        try:
+            ipaddress.ip_address(host)
+            return "https <address> " + path
+        except ValueError:
+            pass
+        if len(host) > 253 or not all(c.isascii() and (c.isalnum() or c in ".-") for c in host):
+            return "https <host> " + path
+        if host.endswith((".local", ".lan", ".internal", ".home.arpa")) or "." not in host:
+            return "https <private-name> " + path
+        return "https " + host + " " + path
+    if scheme in ("http", "https"):
+        return scheme + " <non-loopback> " + path
+    return "custom-scheme" if scheme else "invalid"
+
+
+class RegistrationRefusalLog:
+    """Logs why a dynamic client registration was refused (status and redirect class),
+    never the request body, client name, scope or any credential. The response is unchanged."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            return await self.app(scope, receive, send)
+        chunks, size = [], 0
+
+        async def recording_receive():
+            nonlocal size
+            message = await receive()
+            if message.get("type") == "http.request" and size <= 65536:
+                body = message.get("body", b"")
+                size += len(body)
+                chunks.append(body)
+            return message
+
+        status, error = None, None
+
+        async def recording_send(message):
+            nonlocal status, error
+            if message.get("type") == "http.response.start":
+                status = message.get("status")
+            elif message.get("type") == "http.response.body" and status == 400 and error is None:
+                try:
+                    error = json.loads(message.get("body", b"") or b"{}").get("error")
+                except (ValueError, AttributeError, RecursionError):
+                    error = "unparsed"
+            await send(message)
+
+        await self.app(scope, recording_receive, recording_send)
+        if status == 400:
+            try:
+                uris = json.loads(b"".join(chunks) or b"{}").get("redirect_uris") if size <= 65536 else None
+            except (ValueError, AttributeError, RecursionError):
+                uris = None
+            classes = sorted({redirect_class(u) for u in uris[:5]}) if isinstance(uris, list) else ["unreadable"]
+            _registration_log.warning("OAuth client registration refused: error=%s redirect=%s",
+                                      error if error in ("invalid_redirect_uri", "invalid_client_metadata") else "other",
+                                      "; ".join(classes))
 
 
 def build_auth():
