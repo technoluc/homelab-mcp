@@ -2,6 +2,8 @@
 import time
 import proxmox_ops
 import arcane_ops
+import network_discovery
+import diagnostics
 
 MAX_NODES=2048
 MAX_EDGES=4096
@@ -13,8 +15,9 @@ def discovery_state(guest,configured,onboarded):
     if onboarded.get((guest["_slot"],guest["vmid"])): return "onboarded"
     return "discovered"
 
-def build(snapshot,pve,arcane,onboarded=None):
+def build(snapshot,pve,arcane,onboarded=None,network=None,onboarded_addresses=None):
     onboarded=onboarded or {}
+    guest_macs={}
     nodes=[];edges=[];warnings=[]
     discovery={"configured":0,"onboarded":0,"discovered":0,"template":0}
     def node(id,kind,**fields):
@@ -43,6 +46,10 @@ def build(snapshot,pve,arcane,onboarded=None):
             node(gid,"pve_guest",name=g["name"],vmid=g["vmid"],guest_type=g["type"],state=g["state"],
                  host=host,template=g["template"],cluster_slot=slot,node=g["node"],management=managed,**extra)
             edge(gid,"pve-node:"+slot+":"+g["node"],"guest_placement","api_reported","pve.cluster/resources")
+            if not g["template"]:
+                for mac in g.get("macs") or []:
+                    # A MAC on two guests identifies neither of them.
+                    guest_macs[mac]=None if mac in guest_macs else (gid,g["name"],managed)
             # A MAC from the guest's Proxmox config seen on exactly one managed
             # host's interfaces confirms the identity; otherwise stay candidate.
             mac_hosts=sorted(h for h,x in hosts.items() if set(g.get("macs") or [])&set(x.get("macs") or []))
@@ -91,6 +98,11 @@ def build(snapshot,pve,arcane,onboarded=None):
         if conflicting or missing or not matched:
             warnings.append({"kind":"arcane_container_correlation_incomplete","host":host,"id":aid,
                              "matched":matched,"conflicting":conflicting,"not_observed":missing})
+    network_summary=None
+    if network is not None and network.get("status")!="not_configured":
+        net_nodes,net_edges,network_summary=network_discovery.merge(
+            network,hosts,{m:v for m,v in guest_macs.items() if v},onboarded_addresses or {})
+        nodes.extend(net_nodes);edges.extend(net_edges)
     status=("not_configured" if pve.get("status")==arcane.get("status")=="not_configured"
             else "ok" if pve.get("status")==arcane.get("status")=="ok" and not warnings else "partial")
     if len(nodes)>MAX_NODES or len(edges)>MAX_EDGES:
@@ -98,7 +110,8 @@ def build(snapshot,pve,arcane,onboarded=None):
                 "nodes":[],"edges":[],"warnings":[{"kind":"topology_projection_limit"}]}
     return {"status":status,"proxmox_status":pve.get("status"),"arcane_status":arcane.get("status"),
             "nodes":nodes,"edges":edges,"warnings":warnings,
-            "discovery":{**discovery,"note":"discovered = seen in Proxmox, neither configured nor onboarded; no access, identity or reachability implied"}}
+            "discovery":{**discovery,"note":"discovered = seen in Proxmox, neither configured nor onboarded; no access, identity or reachability implied"},
+            **({"network":network_summary} if network_summary is not None else {})}
 
 def registry():
     """(cluster slot, vmid) -> (alias, state) from the local onboarding registry; read-only, no network."""
@@ -108,13 +121,32 @@ def registry():
     except Exception:
         return {}
 
+def registry_addresses():
+    """Registered address -> alias from the local onboarding registry; read-only, no network."""
+    try:
+        import onboarding
+        return {r["address"]:r["alias"] for r in onboarding.registered() if isinstance(r.get("address"),str)}
+    except Exception:
+        return {}
+
+def network_hosts(snapshot):
+    """Configured hosts whose fixed python3 read worked in this snapshot (no NAS, no unreachable host)."""
+    return {x["host"] for x in snapshot.get("hosts",[]) if x.get("mount_status")=="ok"}
+
 def collect(snapshot):
-    # Both adapters perform zero network I/O when disabled.
+    # All adapters perform zero network I/O when disabled; they run side by side.
     # Explicit infra_refresh only; no scheduled polling and no changes to legacy graph.
-    try: pve=proxmox_ops.collect({x["host"] for x in snapshot.get("hosts",[])})
-    except Exception: pve={"status":"unknown"}
-    try: arcane=arcane_ops.collect()
-    except Exception: arcane={"status":"unknown"}
+    def guarded(fn):
+        def call():
+            try: return fn()
+            except Exception: return {"status":"unknown"}
+        return call
+    r=diagnostics.read_parallel({
+        "pve":guarded(lambda:proxmox_ops.collect({x["host"] for x in snapshot.get("hosts",[])})),
+        "arcane":guarded(arcane_ops.collect),
+        "network":guarded(lambda:network_discovery.collect(network_hosts(snapshot))),
+    },max_workers=3)
+    pve,arcane,network=r["pve"],r["arcane"],r["network"]
     onboarded=registry()
     # If collection took longer than the infrastructure TTL, do not persist
     # time-inconsistent correlation edges. API data may be re-read explicitly.
@@ -123,6 +155,6 @@ def collect(snapshot):
     if now-start>300 or now<start:
         return {'status':'partial','proxmox_status':pve.get('status'),'arcane_status':arcane.get('status'),
                 'observed_at':now,'nodes':[],'edges':[],'warnings':[{'kind':'topology_observation_window_exceeded'}]}
-    result=build(snapshot,pve,arcane,onboarded)
+    result=build(snapshot,pve,arcane,onboarded,network,registry_addresses())
     result["observed_at"]=int(time.time())
     return result

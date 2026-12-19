@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.0
+
+Owner decisions of 2026-12-19 (S1 central sudo, combined discovery, journal_tail). No tool name, input schema, annotation, risk class or approval route changed; one reviewed tool description (prepare_host_onboarding). Everything new is off or evidence-only until the owner switches it on.
+
+- Central sudo password (Option S1): `HOMELAB_SUDO_PASSWORD_DEFAULT` serves every password-sudo host without its own `SUDO_PASSWORD_<ALIAS>`; onboarded hosts may elevate only when `HOMELAB_ONBOARDED_SUDO=password` (default off), then with the same card rules as configured hosts and never for Docker. A literal `sudo` command is refused (request elevation instead). Every `SUDO_PASSWORD_*` value and the default are now redacted from outputs, logs and stored job output (before, only the configured hosts' names were). The onboarding card and `prepare_host_onboarding` text follow the switch; registrations list `server_sudo` (not_needed, host, default or missing).
+- Network discovery: the topology overlay gains `tailscale_peer`, `lan_subnet` and `lan_neighbour` nodes from fixed reads on configured hosts (`tailscale status --json`, `ip -j neigh`), with MagicDNS names where available, subnet routes marked `authorised`, neighbours limited to `diagnostics.cidrs`, MAC matches to Proxmox guests, and management configured, onboarded or discovered. Summary in `topology.network`. No scan, API token, new credential or per-host configuration; `HOMELAB_NETWORK_DISCOVERY=off` turns it off. Discovery never grants access.
+- `journal_tail` redaction: provider tokens (AWS, GitHub, GitLab, Slack, `sk-`), separate-value flags (`--password x`), private-key blocks and the server's own secret values are redacted before lines are cut to 512 characters. The profile stays off until listed in `HOMELAB_QGA_PROFILES`.
+- A stale revoke card that finds nothing to revoke reports `stale_no_op` (or `stale_old_line_removed`) instead of `revoked`; the current registration is untouched.
+- An empty or blank list variable (`DIAGNOSTIC_CIDRS`, policy lists) counts as not set; `none` means an explicitly empty list.
+
 ## 0.15.4
 
 - Guest identity on Tailscale SSH hosts (live acceptance of 0.15.3): the configured host still stayed `verification_pending` although its journal shows the session ran. The single process read could come before the session's own process existed (the SSH handshake to the tailnet outlasted the 1-second settle time). The process listing is now read again every 0.5 s, at most 12 times, until it shows a non-launcher process with this nonce or the session ends; the proof is unchanged (exactly one match with the reported PID, at most four matches, boot_id refutes).

@@ -374,7 +374,8 @@ class ConcurrencyTests(Base):
         job = self.run_card(r2)
         self.assertEqual([(x['state'], x['tag']) for x in ob.registered()], [('verified', new[0]['tag'])])
         self.assertEqual([k for k in self.keys() if 'homelab-mcp-onboard' in k], new_line)  # never orphaned
-        self.assertIn(job['result']['outcome'], ('revoked', 'revoke_incomplete'))
+        self.assertIn(job['result']['outcome'], ('stale_no_op', 'stale_old_line_removed', 'revoke_incomplete'))
+        self.assertNotEqual(job['result']['outcome'], 'revoked')  # live acceptance: a no-op must not say 'revoked'
 
     def test_revoke_while_guest_is_busy_keeps_the_row(self):
         self.use(self.guest())
@@ -480,6 +481,30 @@ class ExistingToolsTests(Base):
         guest = self.use(self.guest(**kw))
         self.assertEqual(self.run_card(ob.prepare('1', VMID, 'fresh-vm'))['result']['outcome'], 'verified')
         return guest
+
+    def test_central_sudo_password_switch_for_onboarded_hosts(self):
+        # v0.16 Option S1: off by default; with HOMELAB_ONBOARDED_SUDO=password the central value is used,
+        # elevation still needs a card (prepare_shell) and literal sudo commands stay refused.
+        self.onboard()
+        seen = []
+        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDED_SUDO': 'password'}):
+            with self.assertRaisesRegex(ValueError, 'HOMELAB_SUDO_PASSWORD_DEFAULT'):
+                core.prepare_shell('fresh-vm', 'id', elevate=True)  # no value yet: refused before any card
+            with patch.dict(p.os.environ, {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic-value'}):
+                self.assertEqual(core.sudo_secret_source('fresh-vm'), 'default')
+                card = core.prepare_shell('fresh-vm', 'id', elevate=True)
+                self.assertTrue(card['elevated'])  # a card, never direct execution
+                with self.assertRaisesRegex(ValueError, 'elevation, not a sudo command'):
+                    core._run('fresh-vm', ['sudo', '-n', 'id'])
+                with patch.object(core, 'ssh_command', side_effect=lambda h, a: seen.append(list(a)) or ['sh', '-c', 'cat >/dev/null; echo ok']):
+                    core._run('fresh-vm', ['id'], elevate=True)
+                self.assertEqual(seen[-1][:5], ['sudo', '-k', '-S', '-p', ''])
+                self.assertNotIn('central-synthetic-value', ' '.join(seen[-1]))
+                self.assertEqual([h['server_sudo'] for h in ob.listing()['hosts']], ['default'])
+                self.assertNotIn('central-synthetic-value', core.redact('x central-synthetic-value y'))
+        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDED_SUDO': 'typo'}):
+            with self.assertRaisesRegex(ValueError, 'no sudo'):
+                core._run('fresh-vm', ['id'], elevate=True)  # unknown switch value: off, fail closed
 
     def test_transport_uses_the_pinned_registry_key_and_no_sudo(self):
         import diagnostics

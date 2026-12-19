@@ -232,6 +232,12 @@ _TOKENISH = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Z
 # key=value / "key":"value" / header forms, including prefixed names (DB_PASSWORD, PGPASSWORD, X-Api-Key, Cookie).
 _KEYED = re.compile(r"""(?i)(["']?[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|auth(?:orization)?|cookie|session)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)""")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
+# v0.16 (journal_tail card-free): command-line flags with a separate value (--password x, -p x is too
+# ambiguous and left alone), well-known provider key shapes, and private-key material on its own lines.
+_FLAG = re.compile(r"(?i)(--?[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|credential)[A-Za-z0-9_.-]*\s+)(\S+)")
+_PROVIDER = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\b(?:gh[pousr]|github_pat|glpat|xox[abprs])[-_][A-Za-z0-9_-]{10,}|\bsk-[A-Za-z0-9_-]{16,}")
+_KEY_BLOCK = re.compile(r"(?i)-----(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY")
+_SECRET_ENV_NAME = re.compile(r"(?:^|_)(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY|CREDENTIALS?)(?:_|$)")
 
 
 TARGETS_ENV = "HOMELAB_QGA_TARGETS"
@@ -753,11 +759,32 @@ def profile_argv(profile, unit=None, lines=None):
     raise ValueError("unknown profile")
 
 
+def _server_secrets():
+    """Values of this server's own secret-looking environment variables (never returned, only matched)."""
+    return sorted({v for k, v in os.environ.items() if _SECRET_ENV_NAME.search(k.upper()) and len(v) >= 8}, key=len, reverse=True)
+
+
 def _redact(text):
     text = core.redact(text)
+    for secret in _server_secrets():
+        text = text.replace(secret, "[REDACTED]")
     text = _URL_USERINFO.sub(r"\1[REDACTED]@", text)
     text = _KEYED.sub(r"\1[REDACTED]", text)
+    text = _FLAG.sub(r"\1[REDACTED]", text)
+    text = _PROVIDER.sub("[REDACTED]", text)
     return _TOKENISH.sub("[REDACTED]", text)
+
+
+def _redact_lines(lines):
+    """Redact journal lines; inside a private-key block every line is dropped (fail closed)."""
+    out, in_key = [], False
+    for line in lines:
+        if _KEY_BLOCK.search(line):
+            in_key = "BEGIN" in line.upper()
+            out.append("[REDACTED PRIVATE KEY]")
+            continue
+        out.append("[REDACTED PRIVATE KEY]" if in_key else _redact(line))
+    return out
 
 
 def _parse(profile, code, out):
@@ -796,7 +823,7 @@ def _parse(profile, code, out):
         return {"loadavg": load, "meminfo_kib": mem}
     if profile == "journal_tail":
         kept, size = [], 0
-        for l in (_redact(x)[:512] for x in lines[-200:]):
+        for l in (x[:512] for x in _redact_lines(lines[-200:])):
             size += len(l.encode()) + 1
             if size > MAX_JOURNAL_BYTES:
                 break

@@ -15,7 +15,8 @@ one guest, alias, address, user and pinned host key:
 * revoke (own card): remove the tagged key line through the guest agent and
   delete the registry entry and its pinned key, also when the guest is gone.
 
-Registered hosts get no sudo and are not merged into the configured host set:
+Registered hosts get no sudo (v0.16: unless the owner sets HOMELAB_ONBOARDED_SUDO=password, then the
+central sudo password, through a card or the fixed read-only profile) and are not merged into the configured host set:
 the configuration file always wins and a conflicting alias, address or guest
 is refused. They are reachable only through fixed read-only checks here.
 Widening that is a policy decision (see docs/design/v0.14-autonomous-infrastructure.md).
@@ -343,13 +344,27 @@ def review(action_id, plan):
              'Gebruiker ' + plan['user'] + ' · ' + account_text(t) + '\n'
              'Installeert de publieke MCP-sleutel via de guest agent (root in de gast).')
     impact = ('Nieuwe SSH-toegang van de MCP-server tot deze gast als ' + plan['user'] + '; intrekbaar met een eigen kaart. '
-              'De server gebruikt op geregistreerde hosts zelf geen sudo of Docker. '
+              + _server_sudo_sentence()
               + ('De sleutel krijgt wel de rechten van dit account (' + ', '.join(privileged(t)) + '), ook voor een latere '
                  'kaartplichtige ssh_exec. ' if privileged(t) else '')
               + 'Controleer de vingerafdruk op de Proxmox-console als je twijfelt.')
     return {'id': action_id, 'host': t['node'], 'action': KIND, 'title': title, 'script': scope, 'impact': impact,
             'operation': 'onboard', 'target': {**{k: v for k, v in t.items() if k not in ('host_key', 'instance')}, 'alias': plan['alias'],
                                                'fingerprint': fingerprint(t['host_key'].split()[1])}}
+
+
+def _server_sudo():
+    try:
+        return core.onboarded_sudo_enabled()
+    except ValueError:
+        return False
+
+
+def _server_sudo_sentence():
+    if _server_sudo():
+        return ('De server kan hier sudo gebruiken met het centrale sudo-wachtwoord, alleen via een eigen kaart of het vaste '
+                'read-only profiel; nooit Docker. ')
+    return 'De server gebruikt op geregistreerde hosts zelf geen sudo of Docker. '
 
 
 def privileged(target):
@@ -370,8 +385,9 @@ def risk(action):
         return 'security / revoke MCP SSH access to one guest'
     groups = privileged(action.get('target') or {})
     if groups:
-        return 'security / new MCP SSH access to one guest (account groups: ' + ', '.join(groups) + '; server uses no sudo)'
-    return 'security / new MCP SSH access to one guest (no sudo)'
+        return ('security / new MCP SSH access to one guest (account groups: ' + ', '.join(groups) + '; '
+                + ('server sudo with the central password, per card)' if _server_sudo() else 'server uses no sudo)'))
+    return 'security / new MCP SSH access to one guest (' + ('server sudo with the central password, per card)' if _server_sudo() else 'no sudo)')
 
 
 def _insert(kind, host, plan):
@@ -559,7 +575,7 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
-        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (de server gebruikt geen sudo).', 'verified')
+        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (' + ('sudo alleen via kaart of het read-only profiel' if _server_sudo() else 'de server gebruikt geen sudo') + ').', 'verified')
     _set_state(plan['alias'], 'unverified', only_from='pending', tag=tag)
     details['tag_installed'] = True
     return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
@@ -587,6 +603,15 @@ def _execute_revoke(plan, result):
                                       input_data=plan['tag'] + '\n', claim=claim)
             word = (out.strip().splitlines() or [''])[-1]
             removed = 'removed' if code == 0 and word in ('REMOVED', 'ABSENT') else 'unconfirmed'
+            if removed == 'removed' and not row:
+                # Stale card: its registration is gone (revoked or replaced meanwhile). Say what really
+                # happened; the current registration and its key line were never touched.
+                _sync_known_hosts()
+                if word == 'ABSENT':
+                    return result(0, 'Verouderde kaart: er was niets meer in te trekken. De huidige registratie is niet aangeraakt.',
+                                  'stale_no_op')
+                return result(0, 'Verouderde kaart: alleen de oude sleutelregel van deze kaart is verwijderd. De huidige registratie '
+                                 'is niet aangeraakt.', 'stale_old_line_removed')
     except ValueError as e:
         if str(e) == 'busy':
             # Another guest-agent command holds the guest: the key removal did not start. The row stays
@@ -688,7 +713,8 @@ def listing():
     for r in registered():
         state = effective_state(r)
         row = {**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created')},
-               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'usable': state == 'verified'}
+               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'server_sudo': core.sudo_secret_source(r['alias']) if _server_sudo() and state == 'verified' else 'none',
+               'usable': state == 'verified'}
         if state in ('unverified', 'revoking'):
             row['next'] = 'prepare_host_offboarding'
         hosts.append(row)
