@@ -4,6 +4,7 @@ Text-only clients (Codex, Claude Code, generic MCP clients) and widget clients
 (ChatGPT) use the same backend, ledger and human-only approval paths. Only the
 presentation differs. Disposable ledger; no worker, SSH or network.
 """
+import json
 import os
 import tempfile
 import threading
@@ -49,6 +50,74 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
         if ui:
             kwargs["extensions"] = [advertise(UI, {"mimeTypes": ["text/html;profile=mcp-app"]})]
         return Client(self.server.mcp, **kwargs)
+
+    def _concurrency_probe(self, value, state=None):
+        state = state if state is not None else {"active": 0, "peak": 0, "lock": threading.Lock()}
+        lock = state["lock"]
+        def call(*args, **kwargs):
+            with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(0.05)
+            with lock:
+                state["active"] -= 1
+            return value(*args)
+        return call, state
+
+    async def test_homelab_overview_is_compact_read_only_and_cardless_for_every_client(self):
+        # v0.15 E4: one call instead of auth_check + infra_health + infra_inventory + approval_inbox + jobs_list.
+        import core
+        for name, ui in (("claude-code", False), ("codex-mcp-client", False), ("openai-mcp", True)):
+            with self.subTest(client=name):
+                async with self.client(name, ui=ui) as client:
+                    tool = next(t for t in await client.list_tools() if t.name == "homelab_overview")
+                    self.assertTrue(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema.get("properties", {})), set())
+                    with patch.object(core, "run", side_effect=AssertionError("no SSH")):
+                        result = (await client.call_tool("homelab_overview", {})).structured_content
+                    self.assertEqual(set(result), {"schema", "identity", "note", "snapshot", "work"} | ({"cup"} if "cup" in result else set()))
+                    self.assertIn(result["snapshot"]["status"], ("unavailable", "ok", "partial"))
+                    self.assertEqual(set(result["work"]), {"pending_approvals", "queued", "executing", "open_approvals", "more_open_approvals"})
+                    self.assertNotIn("approval_url", str(result))
+                    self.assertLess(len(json.dumps(result)), 4000)
+
+    async def test_v015_parallel_reads_keep_results_and_sequential_fallback(self):
+        """E2: managed-host reads run concurrently with identical results; other hosts stay sequential."""
+        run, state = self._concurrency_probe(lambda host, argv: {"host": host, "argv": argv, "exit_code": 0})
+        clock, _ = self._concurrency_probe(lambda host: {"utc": 1, "host": host}, state)
+        sequential = {}
+        with patch.object(self.server, "run", side_effect=run), \
+             patch.object(self.server.diagnostics, "host_clock", side_effect=clock):
+            async with self.client("claude-code") as client:
+                managed = (await client.call_tool("server_status", {"host": "node-a"})).structured_content
+                self.assertGreater(state["peak"], 1)
+                state["peak"] = 0
+                sequential = (await client.call_tool("server_status", {"host": "qnap"})).structured_content
+                self.assertEqual(state["peak"], 1)
+        self.assertEqual(list(managed), ["uptime", "memory", "disk", "clock"])
+        self.assertEqual(managed["memory"], {"host": "node-a", "argv": ["free", "-h"], "exit_code": 0})
+        self.assertEqual(managed["clock"], {"utc": 1, "host": "node-a"})
+        self.assertEqual(list(sequential), list(managed))
+        # Real NAS path (host_clock not patched) still fails as before, after the same three reads.
+        run, state = self._concurrency_probe(lambda host, argv: {"host": host, "argv": argv, "exit_code": 0})
+        with patch.object(self.server, "run", side_effect=run):
+            async with self.client("claude-code") as client:
+                with self.assertRaises(Exception):
+                    await client.call_tool("server_status", {"host": "qnap"})
+        self.assertEqual(state["peak"], 1)
+
+        uuid = "abcdefghijklmnopqrstuvwx"
+        svc, state = self._concurrency_probe(lambda u: {"uuid": u})
+        snap, _ = self._concurrency_probe(lambda h, u: [{"host": h, "uuid": u}], state)
+        with patch.object(self.server.coolify_ops, "service", side_effect=svc), \
+             patch.object(self.server.coolify_ops, "snapshot", side_effect=snap):
+            async with self.client("claude-code") as client:
+                result = (await client.call_tool("coolify_service_status", {"host": "paas-1", "service_uuid": uuid})).structured_content
+                self.assertGreater(state["peak"], 1)
+                state["peak"] = 0
+                await client.call_tool("coolify_service_status", {"host": "not-configured", "service_uuid": uuid})
+                self.assertEqual(state["peak"], 1)
+        self.assertEqual(result, {"service": {"uuid": uuid}, "containers": [{"host": "paas-1", "uuid": uuid}]})
 
     async def test_release_identity_separates_software_and_config(self):
         software = "0123456789abcdef0123456789abcdef01234567"
@@ -208,6 +277,21 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
             for bad in (0, 51, -1):
                 with self.subTest(timeout=bad), self.assertRaises(Exception):
                     await client.call_tool("job_wait", {"action_id": token, "timeout": bad})
+            # v0.15 E3: detail defaults to full (unchanged); compact keeps state, stage, result, report and wait.
+            progress_default = (await client.call_tool("job_progress", {"action_id": token})).structured_content
+            progress_full = (await client.call_tool("job_progress", {"action_id": token, "detail": "full"})).structured_content
+            self.assertNotIn("detail", progress_default)
+            self.assertEqual(progress_default.keys(), progress_full.keys())
+            compact = (await client.call_tool("job_progress", {"action_id": token, "detail": "compact"})).structured_content
+            for key in ("state", "stage", "result", "report", "details", "expires"):
+                self.assertEqual(compact[key], progress_default[key], key)
+            self.assertEqual(compact["detail"]["level"], "compact")
+            waited_compact = (await client.call_tool("job_wait", {"action_id": token, "timeout": 5, "detail": "compact"})).structured_content
+            self.assertTrue(waited_compact["wait"]["terminal"])
+            self.assertEqual(waited_compact["detail"]["level"], "compact")
+            for tool in ("job_wait", "job_progress"):
+                with self.subTest(detail_tool=tool), self.assertRaises(Exception):
+                    await client.call_tool(tool, {"action_id": token, "timeout": 5, "detail": "raw"} if tool == "job_wait" else {"action_id": token, "detail": "raw"})
 
     async def test_prompts_reference_only_public_tools_for_every_client(self):
         import re

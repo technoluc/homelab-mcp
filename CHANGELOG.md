@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.0
+
+Efficiency & Intelligence. One additive tool and two optional parameters; no existing tool name, annotation, visibility, risk class or approval route changed. Details and measurements: `docs/design/v0.15-efficiency.md`.
+
+- `homelab_overview` (E4): one compact read-only status from the stored snapshot and the job ledger (no SSH, no card); replaces five status calls.
+- `job_progress` and `job_wait` accept `detail='full'|'compact'` (E3, default `full` = unchanged). Compact keeps state, stage, result, report and details, and reduces the output run list to a count and the last run, leaves out logs repeated in `result.output` and drops scheduler coverage; about 50 % fewer bytes per call on the synthetic benchmark. The tool catalog hash changes because of the two optional properties.
+- Bounded parallel reads in `server_status`, `coolify_service_status` and `infra_refresh` (E2a–c, same results as sequential), and a worker wake-up right after an approved job is queued (E2d).
+- `prepare_container_action` names the required full 64-character container ID.
+- Behaviour contract: a reviewed optional input parameter (`param:<tool>.<name>`, with a default) is the only accepted input-schema change.
+- E5 (widget polling, report latency) assessed: not built without a measured need.
+- `oauth_client` label (OpenBot 0.14.0 live test): behind the OAuth proxy the label was derived from the upstream identity, whose synthesized client always classified as `loopback`, for every client. It now comes from the registration bound to the presented access token; a token without one is `unknown`. No reconnect needed, no OAuth change. This also makes the OpenBot-only approval sentence from 0.14.0 apply for the first time.
+
 ## 0.14.0
 
 Autonomous Infrastructure & Secret Management. Ten additive tools; no existing tool name, schema, annotation, visibility, risk class or approval route changed. Every new capability that reads inside a guest or changes anything is off until the owner sets one central value. Design, review history and roadmap check: `docs/design/v0.14-autonomous-infrastructure.md`.

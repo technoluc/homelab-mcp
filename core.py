@@ -8,10 +8,47 @@ JOB = threading.local()
 from pathlib import Path
 from contextlib import closing, contextmanager, nullcontext, ExitStack
 
+_TX = threading.local()
+_WAKE_LOCK = threading.Lock()
+_WAKE_EVENTS = {}
+
+
+def request_worker_wake():
+    """Called when a job was enqueued: wake the workers when this transaction commits."""
+    stack = getattr(_TX, 'stack', None)
+    if stack:
+        stack[-1] = True
+    else:
+        wake_workers()  # outside a transaction: nothing left to commit
+
+
+def wake_workers():
+    with _WAKE_LOCK:
+        events = list(_WAKE_EVENTS.values())
+    for event in events:
+        event.set()
+
+
+def _worker_event(lane):
+    with _WAKE_LOCK:
+        return _WAKE_EVENTS.setdefault(lane, threading.Event())
+
+
 @contextmanager
 def transaction():
-    with closing(connect()) as db, db:
-        yield db
+    # Each transaction has its own connection and commits on its own: a wake-up belongs to
+    # the transaction in which the job was enqueued and fires only after that commit.
+    stack = _TX.__dict__.setdefault('stack', [])
+    stack.append(False)
+    committed = False
+    try:
+        with closing(connect()) as db, db:
+            yield db
+        committed = True
+    finally:
+        wake = stack.pop()
+    if committed and wake:
+        wake_workers()
 
 DATA = Path(os.getenv('DATA_DIR','/data'))
 # Owner-declared installation (homelab_config.py, schema v1). Tool arguments can
@@ -1017,9 +1054,13 @@ def start_worker():
             time.sleep(60)
     threading.Thread(target=maintenance,name='homelab-storage-maintenance',daemon=True).start()
     def loop(lane, lease=lock):
+        event=_worker_event(lane)
         while True:
             try:
-                if not worker_once(lane,pairs,job_pairs,capacity): time.sleep(1)
+                # Clear before looking for work, so a wake-up during worker_once is never lost;
+                # the one-second poll stays as the fallback (same as before).
+                event.clear()
+                if not worker_once(lane,pairs,job_pairs,capacity): event.wait(1)
             except Exception:
                 logging.getLogger(__name__).error('Job worker error; inspect action status')
                 time.sleep(2)
@@ -1229,6 +1270,31 @@ def job_status(token):
         except (OSError,sqlite3.Error,ValueError):
             response['output_store_error']='stored_output_unavailable'
     return response
+
+JOB_DETAIL=('full','compact')
+
+def compact_job(response):
+    """v0.15 E3: same evidence without repeated or bookkeeping payload. Never drops state, stage,
+    result, report, expiry or details. Omissions are named so a client can ask for detail='full'."""
+    out=dict(response);omitted=[]
+    runs=out.pop('output_runs',None)
+    if runs:
+        out['output_runs_count']=len(runs)
+        out['last_output_run']={k:runs[-1].get(k) for k in ('run_id','state','available_bytes')}
+        omitted.append('output_runs')
+    result=out.get('result')
+    logs=out.get('logs')
+    if logs and isinstance(result,dict) and isinstance(result.get('output'),str) and logs.strip() and logs.strip() in result['output']:
+        out.pop('logs');omitted.append('logs_same_as_result_output')
+    sched=out.get('scheduler')
+    if isinstance(sched,dict) and 'coverage' in sched:
+        out['scheduler']={k:v for k,v in sched.items() if k!='coverage'};omitted.append('scheduler.coverage')
+    out['detail']={'level':'compact','omitted':omitted,'full':"call again with detail='full'"}
+    return out
+
+def project_job(response,detail='full'):
+    if detail not in JOB_DETAIL: raise ValueError("detail must be 'full' or 'compact'")
+    return response if detail=='full' else compact_job(response)
 
 # Report bookkeeping is separate from the immutable action and execution result.
 # A reserved request is NOT evidence that a message was actually sent/delivered.

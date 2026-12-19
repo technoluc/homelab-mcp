@@ -631,3 +631,18 @@ def system_health(host):
                        "degraded" if findings else ("healthy" if status=="ok" else "unknown"))
     except (ValueError,KeyError,TypeError):
         return {"host":host,"status":"unknown","reason":"Invalid system diagnostic output"}
+
+
+def read_parallel(calls, max_workers=4):
+    """Run independent read-only calls concurrently (bounded), keeping key order,
+    values, first-error propagation and performance attribution of the sequential form.
+    Only for reads: never for actions, where parallelism could duplicate effects.
+    Inside an approved job (core.JOB is thread-local: audit links and output capture)
+    the calls run sequentially, exactly as before."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    if getattr(core.JOB, "live_id", None) is not None or len(calls) < 2:
+        return {k: fn() for k, fn in calls.items()}
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(calls)))) as pool:
+        futures = {k: pool.submit(contextvars.copy_context().run, fn) for k, fn in calls.items()}
+        return {k: f.result() for k, f in futures.items()}
