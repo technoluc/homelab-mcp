@@ -14,7 +14,8 @@ needs no bypass actor.
 | 2 | **owner decision** | "Release vX.Y.Z" approved; the agent merges at the exact reviewed head (`sha` guard). |
 | 3 | automation | `CI` on `main` → `release.yml` `plan` reads the registry first: an existing image `vX.Y.Z` of this commit means already released; of another commit it refuses a version bump (never a quiet skip); an image without identity, a git tag and image that name different commits, or an unclear registry lookup (never counted as "absent") are refused; an existing release tag must carry a verified image of that commit. Then: version newer than every tag, tag and image free, commit equals `main`, required checks `checks` and `scan` green on that exact commit (waits up to 10 minutes for them). Anything else: skip (no version bump) or refuse (drift, red or missing check, older version). |
 | 4 | **owner approval** | Protected `release` environment (existing reviewer rule). |
-| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), release manifest as artifact and step summary. |
+| 5 | automation | Privacy check, multi-arch build with provenance, `scripts/verify_release_image.py` (tag resolves to the built digest, amd64 + arm64, provenance per platform, `org.opencontainers.image.revision` and `HOMELAB_SOFTWARE_COMMIT` equal the commit), release manifest as artifact and step summary. Then `github_release` (no environment, `contents: write` only) drafts the GitHub Release `vX.Y.Z` for the exact commit, with the CHANGELOG section and the image digest (`scripts/release_notes.py`). A draft creates no tag. |
+| 5a | **owner (one click)** | Publish the draft release in GitHub → Releases. GitHub creates the tag `vX.Y.Z` at the commit as the owner (administrator bypass of the tag ruleset) and marks it latest. That tag run (`push: tags`) finds the verified image of the same commit, verifies it and stops: no build, no second approval. |
 | 6 | agent | Reads the manifest, validates the private configuration with the exact image in a trusted environment (configuration repository's own CI, or `scripts/validate.sh <image@digest>` locally), takes and verifies the state backup (`app_backup`, `app_backup_verify`), records baseline and rollback digest, opens the configuration pull request with the digest bump. |
 | 7 | **owner decision** | "Deploy" approved; the agent merges the configuration pull request at its exact head. The application stays on manual deployments only, so merging changes nothing in production. |
 | 7a | agent → **owner approval card** | The agent prepares the existing card-bound redeploy of the server's own application (`coolify_app_configure`, `redeploy=true`, no environment change). The card binds application, server and configuration fingerprint; the owner approves it once through the approval link or widget (never in Coolify). The job queues the deployment (`redeploy_queued_self`: the server restarts itself). |
@@ -22,9 +23,35 @@ needs no bypass actor.
 | 8 | agent | Technical acceptance (identity, catalog and widget hashes, health, card-free routines, one approval round trip per client). On a confirmed regression: revert the configuration merge on `main` (previous digest), then the same card-bound redeploy (7a) and the same verification (7b); restore the state backup only with its own card. Updates the release checkpoint. |
 | weekly | automation | `housekeeping.yml` lists `claude/ci-probe-*` branches that are provably redundant (`scripts/stale_probe_refs.py`) as a dry run; it deletes them only after the owner accepted a dry run once by setting the repository variable `HOUSEKEEPING_DELETE=true`. Actions runs are kept. Prefer draft pull requests over probe branches for CI. |
 
-An administrator may still tag the release commit by hand afterwards (optional,
-cosmetic): that run (`push: tags`) finds the existing image, verifies it and never
-rebuilds. A tag on a commit without its release image fails the plan loudly.
+**GitHub Releases.** The regular release history stays: every version gets a GitHub
+Release with tag, notes and the exact commit. Within the constraints (no PAT, no deploy
+key, no new credential, tag protection unchanged) the automation cannot create a `v*`
+tag, so it prepares a draft and the owner publishes it (step 5a). Alternatives, if the
+click is unwanted: (b) the owner creates the release from a terminal with the command
+below (same result); (c) a deploy key or GitHub App with bypass for tag creation would
+remove the click, at the cost of a new credential (rejected so far). A tag run plans with
+the registry state: same commit → verify only; image of another commit or an unclear
+lookup → refused; no image (a manual tag before any publication) → the normal approved
+publication. A tag on a commit without its release image fails the plan loudly.
+
+Retrospective release (an image was published without a GitHub Release), from the
+owner's terminal with GitHub CLI, on the exact verified commit; nothing is rebuilt:
+
+```sh
+python3 scripts/release_notes.py --version X.Y.Z --commit <commit> --digest <sha256:...> \
+  --image ghcr.io/<owner>/homelab-mcp --run-url <release run URL> > notes.md
+gh release create vX.Y.Z --repo <owner>/<repo> --target <commit> \
+  --title "Homelab MCP vX.Y.Z" --notes-file notes.md --latest
+```
+
+A tag run uses the workflow file of the tagged commit (GitHub runs the workflow version of the
+event's commit), not the one on `main`. For a release commit that already contains the
+`github_release` job, the tag run only verifies. For an older release commit (v0.13.3 and
+earlier) the old workflow plans `release` and its `publish` job waits for the `release`
+environment: reject that pending deployment (Actions → the run → Review deployments →
+Reject, or `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments`
+with `state=rejected`). Nothing is built or deployed either way: even an approval would only
+verify the existing image (`Existing release image` step), never rebuild or move it.
 
 **Settings this flow needs (owner decision, apply once).** Minimal; every existing
 boundary stays (owner reviewer on `release`, pull requests and required checks on
@@ -59,8 +86,11 @@ A configuration merge that is not yet deployed (7 done, 7a not possible) is reve
 the same way, so `main` never names a digest that is not running unless a deployment
 is pending with the owner.
 
-No personal access token, no new credential, no broader permission: the workflow uses
-`GITHUB_TOKEN` with `contents: read` and `packages: write` in the protected job only.
+No personal access token, no new credential: the workflow uses `GITHUB_TOKEN` with
+`contents: read` and `packages: write` in the protected publish job, and `contents: write`
+only in the separate `github_release` job after a verified publication (drafting a
+release; it cannot create or move `v*` tags, which the ruleset reserves for administrators,
+and `main` stays protected by its ruleset).
 
 ## Repository settings (apply once, as an administrator)
 
