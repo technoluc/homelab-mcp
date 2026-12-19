@@ -240,6 +240,11 @@ class LiveSessionProofTests(unittest.TestCase):
         self.assertFalse(g.process_seen(line, n, 4712))  # nested container: another PID namespace
         self.assertFalse(g.process_seen(line, "f" * 32, 4711))  # stale or guessed nonce
         self.assertFalse(g.process_seen(line * 2, n, 4711))  # duplicated line
+        # Tailscale SSH (live acceptance 0.15.2): its launcher carries the whole command with another PID.
+        child = "4690 /usr/sbin/tailscaled be-child ssh --uid=1000 --cmd=sh -c x mcp-proof-%s\n" % n
+        self.assertTrue(g.process_seen(child + line, n, 4711))
+        self.assertFalse(g.process_seen(child, n, 4711))  # only the launcher: not the session's PID
+        self.assertFalse(g.process_seen(child * 4 + line, n, 4711))  # too many hits
         self.assertFalse(g.process_seen(line.replace(n, n + "0"), n, 4711))
         self.assertFalse(g.process_seen("x\n" * 70 + line, n, 4711))  # flood
         self.assertFalse(g.process_seen("", n, 4711))
@@ -248,7 +253,8 @@ class LiveSessionProofTests(unittest.TestCase):
         # Tailscale SSH serves the session from tailscaled: no kernel socket on :22, so `ss` shows nothing,
         # but the session's own process carries the nonce and the PID the host reports.
         n = "0123456789abcdef0123456789abcdef"
-        procs = "4711 sh -c %s mcp-proof-%s\n" % (g.SESSION_SCRIPT, n)
+        procs = ("4690 /usr/sbin/tailscaled be-child ssh --uid=1000 --cmd=sh -c x mcp-proof-%s\n" % n
+                 + "4711 sh -c %s mcp-proof-%s\n" % (g.SESSION_SCRIPT, n))
         guest = Guest(sessions="", procs=procs)
         with patch("secrets.token_hex", return_value=n):
             r = check(guest, 'failed_units', prebind=False)

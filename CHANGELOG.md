@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.3
+
+- Guest identity on Tailscale SSH hosts (live acceptance of 0.15.2): `tailscaled be-child ssh ... --cmd=<whole command>` launches the session, so the launcher carries the nonce too, under another PID. 0.15.2 demanded exactly one matching process and therefore never proved a Tailscale SSH host. The proof now needs exactly one matching process with the PID the trusted host reported, among at most four matches. A foreign guest still cannot know the nonce.
+
 ## 0.15.2
 
 Guest identity on hosts reached through Tailscale SSH (v0.14 live acceptance). No tool name, schema, annotation, risk class or approval route changed.
