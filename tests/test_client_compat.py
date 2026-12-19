@@ -146,3 +146,96 @@ class PresentationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OAuthRegistrationIdentityTests(unittest.TestCase):
+    """0.13.3: the OAuth registration, not clientInfo, labels OpenBot (its Claude Code CLI says claude-code)."""
+
+    def test_registration_labels(self):
+        for client_id, uris, family in (
+                ("https://chatgpt.com/oauth/abc/client.json", (), "chatgpt"),
+                ("https://claude.ai/oauth/mcp-oauth-client-metadata", (), "claude"),
+                ("https://example.com/client.json", (), "other"),
+                ("uuid-1", ("http://127.0.0.1:28417/mcp-auth",), "openbot"),
+                ("uuid-2", ("http://localhost:9/mcp-auth", "http://127.0.0.1:9/mcp-auth"), "openbot"),
+                ("uuid-3", ("http://localhost:33418/callback",), "loopback"),
+                ("uuid-4", ("http://127.0.0.1:9/mcp-auth", "http://127.0.0.1:9/callback"), "loopback"),
+                ("uuid-5", ("https://chatgpt.com/connector_platform_oauth_redirect",), "chatgpt"),
+                ("uuid-6", ("https://attacker.example/mcp-auth",), "other"),
+                ("uuid-7", ("http://192.0.2.1/mcp-auth",), "other"),
+                ("uuid-8", (), "unknown"), ("", (), "unknown"), (None, (), "unknown")):
+            with self.subTest(client_id=client_id, uris=uris):
+                self.assertEqual(cc.oauth_client_family(client_id, uris), family)
+
+    def test_default_outside_a_request_is_unknown(self):
+        self.assertEqual(cc.oauth_client(), "unknown")
+
+    def text(self, oauth_client, client="claude-code"):
+        prof = {"client": client, "ui": False, "ui_basis": "not_announced", "oauth_client": oauth_client}
+        return cc.approval_presentation("A1", prof, ui_enabled=True, web_enabled=True,
+                                        approval_url="https://mcp.example/approvals/A1")
+
+    def test_openbot_gets_one_explicit_job_wait_sentence_and_nothing_else_changes(self):
+        base = self.text("loopback")
+        openbot = self.text("openbot")
+        self.assertTrue(openbot["approval"].startswith(base["approval"]))
+        self.assertIn("do not end your turn", openbot["approval"])
+        self.assertIn("call job_wait now", openbot["approval"])
+        self.assertNotIn("END YOUR TURN", openbot["approval"])
+        for key in ("approval_primary", "approval_channels", "report_default", "client_profile"):
+            self.assertEqual(openbot[key], base[key], key)
+        self.assertFalse(openbot["report_default"])
+        # Other registrations keep the exact 0.13.2 text.
+        for other in ("loopback", "chatgpt", "claude", "other", "unknown", None):
+            self.assertEqual(self.text(other)["approval"], base["approval"])
+
+    def test_widget_clients_are_untouched_by_the_openbot_label(self):
+        prof = {"client": "chatgpt", "ui": True, "ui_basis": "chatgpt_client", "oauth_client": "openbot"}
+        plain = dict(prof, oauth_client="chatgpt")
+        a = cc.approval_presentation("A1", prof, ui_enabled=True, web_enabled=True, approval_url="https://x.example/a")
+        b = cc.approval_presentation("A1", plain, ui_enabled=True, web_enabled=True, approval_url="https://x.example/a")
+        self.assertEqual(a, b)
+
+
+class OAuthClientIdentityMiddlewareTests(unittest.TestCase):
+    def test_label_is_set_for_the_request_only_and_failures_stay_unknown(self):
+        import asyncio, sys, types
+        seen = []
+
+        class Provider:
+            calls = 0
+            async def get_client(self, client_id):
+                Provider.calls += 1
+                if client_id == "boom":
+                    raise RuntimeError("store down")
+                return SimpleNamespace(redirect_uris=["http://127.0.0.1:5/mcp-auth"])
+
+        token = SimpleNamespace(client_id="uuid-ob")
+        deps = types.ModuleType("fastmcp.server.dependencies")
+        deps.get_access_token = lambda: token
+        saved = {k: sys.modules.get(k) for k in ("fastmcp", "fastmcp.server", "fastmcp.server.dependencies")}
+        sys.modules.setdefault("fastmcp", types.ModuleType("fastmcp"))
+        sys.modules.setdefault("fastmcp.server", types.ModuleType("fastmcp.server"))
+        sys.modules["fastmcp.server.dependencies"] = deps
+        cc._OAUTH_CLIENT_CACHE.clear()
+        try:
+            mw = cc.OAuthClientIdentity(Provider())
+
+            async def call_next(ctx):
+                seen.append(cc.oauth_client())
+                return "ok"
+
+            self.assertEqual(asyncio.run(mw.on_request(None, call_next)), "ok")
+            asyncio.run(mw.on_request(None, call_next))
+            token.client_id = "boom"
+            asyncio.run(mw.on_request(None, call_next))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            cc._OAUTH_CLIENT_CACHE.clear()
+        self.assertEqual(seen, ["openbot", "openbot", "unknown"])
+        self.assertEqual(Provider.calls, 2)  # cached once per client_id
+        self.assertEqual(cc.oauth_client(), "unknown")

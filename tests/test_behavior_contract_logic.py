@@ -37,6 +37,13 @@ class CompareTests(unittest.TestCase):
         self.assertTrue(self.changed(lambda c: c["tool_definitions"]["a"]["inputSchema"].update(required=["x"])))
         self.assertTrue(self.changed(lambda c: c["clients"]["codex@legacy"]["approval"].update(report_default=True)))
 
+    def test_client_profile_existing_fields_exact_and_additions_reviewed(self):
+        prof = lambda c: c["clients"]["codex@legacy"]["auth_check"]["client_profile"]
+        self.assertTrue(any("client profile changed" in p for p in self.changed(lambda c: prof(c).update(client="claude-code"))))
+        self.assertTrue(any("client profile changed" in p for p in self.changed(lambda c: prof(c).pop("client"))))
+        self.assertTrue(any("added without ADDITIONS_ALLOWED" in p for p in self.changed(lambda c: prof(c).update(sneaky=True))))
+        self.assertEqual(self.changed(lambda c: prof(c).update(oauth_client="loopback", oauth_client_basis="oauth_registration")), [])
+
     def test_shape_retyping_fails(self):
         self.assertTrue(self.changed(lambda c: c["clients"]["codex@legacy"]["auth_check"]["shape"].update(build={"x": "str"})))
         self.assertTrue(self.changed(lambda c: c["clients"]["codex@legacy"]["auth_check"]["shape"].update(list=[])))
