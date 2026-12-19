@@ -163,6 +163,16 @@ def instance_of(config):
     return {"uuid": uuid, "vmgenid": gen} if uuid else None
 
 
+INFO_ENV = "HOMELAB_QGA_INFO"
+
+
+def info_enabled():
+    """One central owner switch for the fixed guest-agent information reads: 'on' enables them for
+    every running QEMU guest except those tagged mcp-qga-deny; unset, empty or anything else: off."""
+    import os
+    return os.getenv(INFO_ENV, "").strip().lower() == "on"
+
+
 def guest_info(cluster_slot, vmid, sections=None):
     if cluster_slot not in proxmox_ops.SLOTS:
         raise ValueError("unknown cluster slot")
@@ -173,10 +183,17 @@ def guest_info(cluster_slot, vmid, sections=None):
     if not isinstance(sections, list) or not sections or len(sections) > len(ENDPOINTS) \
             or any(s not in ENDPOINTS for s in sections) or len(set(sections)) != len(sections):
         raise ValueError("sections must be a non-empty list of distinct known sections")
+    if not info_enabled():
+        return {"cluster_slot": cluster_slot, "vmid": vmid, "status": "policy_disabled",
+                "note": "Guest-agent information reads are off until the owner enables them centrally ("
+                        + INFO_ENV + "=on); nothing was sent to Proxmox or the guest."}
     resolved = _resolve(cluster_slot, vmid)
     if "status" in resolved:
         return resolved
     c, base, prefix = resolved["c"], resolved["base"], resolved["prefix"]
+    if DENY_TAG in resolved.get("tags", frozenset()):
+        return {**base, "status": "target_not_authorized",
+                "note": "The Proxmox tag " + DENY_TAG + " excludes this guest; nothing was read from its agent."}
 
     def read(section):
         r = proxmox_ops._request(c, "GET", prefix + "/agent/" + ENDPOINTS[section])

@@ -53,7 +53,7 @@ complete, commented example.
 | `diagnostics.cidrs` / `dns_suffixes` | Default diagnostic target policy. Only private, loopback or CGNAT IPv4 ranges. |
 
 Guest-agent diagnostics (`proxmox_guest_check`) are governed by one central
-environment policy, not per guest: `HOMELAB_QGA_PROFILES`. Unset, empty or
+environment policy, not per guest: `HOMELAB_QGA_PROFILES`. The fixed information reads of `proxmox_guest_info` have their own central switch, `HOMELAB_QGA_INFO=on` (unset: off); the Proxmox tag `mcp-qga-deny` excludes a guest from both. Unset, empty or
 `none` keeps them off. `default` enables the five fixed read-only profiles
 (`failed_units`, `service_status`, `listening_ports`, `resources`, `readiness`);
 a list enables exactly those (`default` may stand for the five in a list); an

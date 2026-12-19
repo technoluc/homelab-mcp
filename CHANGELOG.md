@@ -5,6 +5,7 @@
 Additive tools only (see `docs/design/v0.14-autonomous-infrastructure.md`). Upgrade notes:
 
 - `proxmox_guest_check` stays off after an upgrade: `HOMELAB_QGA_PROFILES` unset, empty or `none` means off. `HOMELAB_QGA_PROFILES=default` enables the five read-only profiles centrally (no per-guest setting); they run only on guests whose instance identity is verified. `journal_tail` stays off unless listed (`default,journal_tail`).
+- `proxmox_guest_info` stays off after an upgrade: `HOMELAB_QGA_INFO=on` enables the fixed information reads centrally; guests tagged `mcp-qga-deny` are always excluded.
 - Onboarding, secret sinks, provider delivery and guest service actions stay off until enabled centrally.
 
 ## 0.13.1

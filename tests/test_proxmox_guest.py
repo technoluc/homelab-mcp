@@ -79,8 +79,21 @@ class AllowlistTests(unittest.TestCase):
 
 class GuestInfoTests(unittest.TestCase):
     def run_info(self, request, vmid=118, sections=None):
-        with patch.dict(p.os.environ, CFG, clear=True), patch.object(p, "_request", side_effect=request) as req:
+        with patch.dict(p.os.environ, {**CFG, "HOMELAB_QGA_INFO": "on"}, clear=True), patch.object(p, "_request", side_effect=request) as req:
             return g.guest_info("1", vmid, sections), req
+
+    def test_off_by_default_and_deny_tag_is_respected(self):
+        for value in (None, "", "off", "yes"):
+            env = {**CFG, **({} if value is None else {"HOMELAB_QGA_INFO": value})}
+            with self.subTest(value=value), patch.dict(p.os.environ, env, clear=True), \
+                 patch.object(p, "_request", side_effect=AssertionError("no Proxmox contact")) as req:
+                result = g.guest_info("1", 118)
+            self.assertEqual(result["status"], "policy_disabled")
+            req.assert_not_called()
+        agent = {"get-osinfo": {"status": "ok", "data": OS}}
+        result, req = self.run_info(responder(agent=agent, guests=({**GUEST, "tags": "web;mcp-qga-deny"},)))
+        self.assertEqual(result["status"], "target_not_authorized")
+        self.assertFalse(any("/agent/" in str(c) for c in req.call_args_list))
 
     def test_projects_bounded_untrusted_info_with_provenance(self):
         agent = {"get-osinfo": {"status": "ok", "data": OS}, "network-get-interfaces": {"status": "ok", "data": NET},
@@ -140,7 +153,7 @@ class GuestInfoTests(unittest.TestCase):
         self.assertEqual(result["sections"]["network"]["status"], "agent_not_responding")
 
     def test_cluster_identity_and_configuration_fail_closed(self):
-        with patch.dict(p.os.environ, {}, clear=True):
+        with patch.dict(p.os.environ, {"HOMELAB_QGA_INFO": "on"}, clear=True):
             self.assertEqual(g.guest_info("1", 118)["status"], "not_configured")
         bad = lambda c, m, path, form=None: {"status": "ok", "data": [{"type": "cluster", "name": "other"}]}
         result, _ = self.run_info(bad)

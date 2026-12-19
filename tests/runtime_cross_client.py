@@ -76,7 +76,12 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(tool.annotations.readOnlyHint)
                     self.assertEqual(set(tool.inputSchema["properties"]), {"cluster_slot", "vmid", "sections"})
                     self.assertNotIn("exec", str(tool.inputSchema))
-                    result = (await client.call_tool("proxmox_guest_info", {"cluster_slot": "1", "vmid": 118})).structured_content
+                    args = {"cluster_slot": "1", "vmid": 118}
+                    with patch.dict(os.environ, {"HOMELAB_QGA_INFO": ""}):
+                        result = (await client.call_tool("proxmox_guest_info", args)).structured_content
+                    self.assertEqual(result["status"], "policy_disabled")  # off until enabled centrally
+                    with patch.dict(os.environ, {"HOMELAB_QGA_INFO": "on"}):
+                        result = (await client.call_tool("proxmox_guest_info", args)).structured_content
                     self.assertEqual(result["status"], "not_configured")  # no Proxmox slot in this environment
                     for bad in ({"cluster_slot": "1", "vmid": 118, "sections": ["file-read"]},
                                 {"cluster_slot": "1", "vmid": 5}, {"cluster_slot": "1", "vmid": 118, "node": "hv-2"}):
