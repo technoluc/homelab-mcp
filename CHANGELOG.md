@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `auth_check` reports `client_profile.elicitation_modes_declared`: the elicitation modes (`form`, `url`) the current request declares, also on 2026-07-28 where they ride the request itself. Evidence only for the v0.16 approval-link research (`docs/design/v0.16-approval-link-elicitation.md`); no behaviour depends on it.
+
 ## 0.15.0
 
 Efficiency & Intelligence. One additive tool and two optional parameters; no existing tool name, annotation, visibility, risk class or approval route changed. Details and measurements: `docs/design/v0.15-efficiency.md`.

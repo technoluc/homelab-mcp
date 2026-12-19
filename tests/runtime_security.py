@@ -637,6 +637,9 @@ class ProtocolEraRegressionTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(evidence["protocol"]["version"], client.protocol_version)
                             self.assertEqual(evidence["protocol"]["era"], "legacy" if mode == "legacy" else "modern")
                             self.assertEqual(evidence["elicitation"], "unknown" if mode == "legacy" else "unavailable_in_protocol")
+                            # A client with an elicitation handler declares form mode; on 2026-07-28 the
+                            # declaration rides the request _meta and must still reach the profile.
+                            self.assertIn("form", result.structured_content["client_profile"]["elicitation_modes_declared"])
                             self.assertEqual(evidence["resource_link"], "unknown")
                             self.assertFalse(evidence["extensions"]["tasks"]["server_enabled"])
                             self.assertTrue(evidence["extensions"]["skills"]["server_enabled"])

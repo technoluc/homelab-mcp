@@ -182,6 +182,15 @@ TASKS_SERVER_ENABLED = False
 MODERN_PROTOCOL_FALLBACK = frozenset({'2026-07-28'})
 
 
+def declared_elicitation_modes(caps: Any) -> list:
+    """Elicitation modes a client capability object declares: [], ['form'], ['url'] or ['form', 'url']."""
+    declared = getattr(caps, 'elicitation', None) if caps is not None else None
+    if declared is None:
+        return []
+    modes = [mode for mode in ('form', 'url') if getattr(declared, mode, None) is not None]
+    return modes or ['form']
+
+
 def profile(ctx=None) -> dict:
     """Fixed-label capability profile for the current request.
 
@@ -233,10 +242,16 @@ def profile(ctx=None) -> dict:
     else:
         elicitation, e_basis = declared, 'client_capability_declared' if declared else 'not_declared'
     tasks_announced = announced(TASKS_EXTENSION)
+    # Evidence only (v0.16 approval-link research): the elicitation modes this
+    # request declares. On 2026-07-28 they ride the request's _meta, on older
+    # versions the session; an empty elicitation object means form only (spec
+    # backwards compatibility). Nothing branches on this field.
+    modes = declared_elicitation_modes(caps)
     # clientInfo is whatever the client says about itself (claude.ai reports
     # claude-code); tasks is usable only if both sides enable it.
     return {'client': family, 'client_basis': 'self_reported_client_info', 'ui': ui, 'ui_basis': basis,
             'elicitation': elicitation, 'elicitation_basis': e_basis,
+            'elicitation_modes_declared': modes,
             'tasks': bool(tasks_announced and TASKS_SERVER_ENABLED), 'tasks_client_announced': tasks_announced,
             'tasks_server_enabled': TASKS_SERVER_ENABLED,
             'oauth_client': _OAUTH_CLIENT.get(), 'oauth_client_basis': 'oauth_registration'}
