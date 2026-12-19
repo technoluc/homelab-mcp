@@ -81,7 +81,7 @@ class ParseTests(unittest.TestCase):
                    ["192.0.2.14", MAC_OTHER, "bad dev name!"]],
             ts=ts(["node-a", "node-a.example.ts.net", ["100.64.0.1"], "linux", True, []],
                   [["router", "router.example.ts.net", ["100.64.0.2"], "linux", True,
-                    ["198.51.100.0/24", "100.64.0.0/24", "0.0.0.0/0", "::/0"]],
+                    ["198.51.100.0/24", "100.64.0.0/24", "0.0.0.0/0", "::/0", "203.0.113.0/24"]],
                    ["bad", "x", [], "linux", True, []],
                    ["$(id)", "Not_A_DNS..name", ["100.64.0.3"], "a" * 40, "yes", []]]))
         out = n.parse(raw, CIDRS)

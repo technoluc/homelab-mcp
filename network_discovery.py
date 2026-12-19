@@ -81,6 +81,7 @@ DEVICE = re.compile(r"[A-Za-z0-9._@-]{1,15}")
 MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 BACKENDS = {"Running", "Stopped", "Starting", "NeedsLogin", "NeedsMachineAuth", "NoState"}
 STATES = {"ok", "absent", "failed"}
+PRIVATE_ROUTES = tuple(ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
 
 
 def enabled():
@@ -116,9 +117,13 @@ def _peer(row, authorised):
             net = ipaddress.ip_network(value, strict=True)
         except (ValueError, TypeError):
             continue
-        # Only private IPv4 subnet routes; exit-node defaults and public prefixes are dropped.
-        if net.version == 4 and net.prefixlen > 0 and net.is_private:
-            nets.append({"cidr": str(net), "authorised": any(net.subnet_of(a) for a in authorised)})
+        # Only authorised or RFC 1918 / CGNAT IPv4 subnet routes; exit-node defaults and public
+        # prefixes are dropped. Explicit ranges: ipaddress.is_private differs between Python versions.
+        if net.version != 4 or net.prefixlen == 0:
+            continue
+        inside = any(net.subnet_of(a) for a in authorised)
+        if inside or any(net.subnet_of(r) for r in PRIVATE_ROUTES):
+            nets.append({"cidr": str(net), "authorised": inside})
     return {"hostname": hostname if isinstance(hostname, str) and HOST_NAME.fullmatch(hostname) else None,
             "dns_name": dns.lower() if isinstance(dns, str) and DNS_NAME.fullmatch(dns.lower()) else None,
             "ips": ips,
