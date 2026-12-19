@@ -290,7 +290,21 @@ HOST_KEY_ARGV = ["cat", "/etc/ssh/ssh_host_ed25519_key.pub", "/proc/sys/kernel/r
 CONN_ARGV = ["ss", "-Htn", "state", "established"]
 SESSION_HOLD = 8        # seconds the trusted-host session stays open
 SESSION_SETTLE = 1.0    # seconds before the guest read, so the session is established
-SESSION_ARGV = ["sh", "-c", 'printf "%s\\n" "$SSH_CONNECTION"; cat /proc/sys/kernel/random/boot_id; sleep ' + str(SESSION_HOLD)]
+# The session also carries a fresh server nonce as $0 and reports its own PID. Hosts whose SSH server
+# keeps no kernel socket for the session (Tailscale SSH serves it from tailscaled) are proven by the
+# guest listing exactly that process: PROC_ARGV, read while the session is open, must show one process
+# whose arguments end in this nonce with the PID the trusted host reported afterwards. Only the machine
+# that runs the session has that process; a nested container's PID differs in its parent's namespace.
+SESSION_SCRIPT = 'printf "%s\\n" "$SSH_CONNECTION"; cat /proc/sys/kernel/random/boot_id; echo "pid $$"; sleep ' + str(SESSION_HOLD)
+PROOF_TAG = "mcp-proof-"
+PROC_ARGV = ["pgrep", "-af", PROOF_TAG]
+MAX_PROC_LINES = 64
+
+
+def session_argv(nonce):
+    if not re.fullmatch(r"[0-9a-f]{32}", nonce):
+        raise ValueError("invalid session nonce")
+    return ["sh", "-c", SESSION_SCRIPT, PROOF_TAG + nonce]
 _ADDR = re.compile(r"[0-9A-Fa-f:.]{2,45}")
 
 def _bindings_table(db):
@@ -329,15 +343,17 @@ def configured_host_keys(host):
     return _ed25519_blobs(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else []
 
 
-def basis_session(basis):
+def basis_session(basis, nonce):
     """Hold one SSH session open on the authorising host itself (strict known_hosts for a configured host,
     the pinned registry key for an onboarded one) and return what that host saw: {"conn": (client address,
-    client port, server address, server port), "boot": boot_id}, or None. Blocks for SESSION_HOLD seconds."""
+    client port, server address, server port) or None when the SSH server reports none, "boot": boot_id,
+    "pid": the session's PID}, or None. Blocks for SESSION_HOLD seconds."""
     import sqlite3
     kind, _, name = basis.partition(":")
+    argv = session_argv(nonce)
     try:
         if kind == "configured":
-            r = core.run(name, SESSION_ARGV, timeout=SESSION_HOLD + 20)
+            r = core.run(name, argv, timeout=SESSION_HOLD + 20)
             code, out = r.get("exit_code"), r.get("output", "")
         elif kind == "onboarded":
             import onboarding
@@ -345,18 +361,21 @@ def basis_session(basis):
             entry = onboarding.registered(name)
             if entry["state"] != "verified":
                 return None
-            code, out = onboarding._ssh(entry, shlex.join(SESSION_ARGV), timeout=SESSION_HOLD + 20)
+            code, out = onboarding._ssh(entry, shlex.join(argv), timeout=SESSION_HOLD + 20)
         else:
             return None
     except (ValueError, OSError, sqlite3.Error):
         return None
-    lines = [l.strip() for l in str(out).splitlines() if l.strip()]
-    if code != 0 or len(lines) != 2 or not _UUID.fullmatch(lines[1]):
+    lines = [l.strip() for l in str(out).splitlines()]
+    if code != 0 or len(lines) != 3 or not _UUID.fullmatch(lines[1]) or not re.fullmatch(r"pid [1-9][0-9]{0,9}", lines[2]):
         return None
-    f = lines[0].split()
-    if len(f) != 4 or not (_ADDR.fullmatch(f[0]) and _ADDR.fullmatch(f[2]) and f[1].isdigit() and f[3].isdigit()):
-        return None
-    return {"conn": (_norm(f[0]), int(f[1]), _norm(f[2]), int(f[3])), "boot": lines[1].lower()}
+    conn = None
+    if lines[0]:
+        f = lines[0].split()
+        if len(f) != 4 or not (_ADDR.fullmatch(f[0]) and _ADDR.fullmatch(f[2]) and f[1].isdigit() and f[3].isdigit()):
+            return None
+        conn = (_norm(f[0]), int(f[1]), _norm(f[2]), int(f[3]))
+    return {"conn": conn, "boot": lines[1].lower(), "pid": int(lines[2][4:])}
 
 
 def _norm(address):
@@ -395,22 +414,38 @@ def connection_seen(ss_out, conn):
     return exact == 1 and candidates <= MAX_SESSIONS_FROM_SERVER
 
 
+def process_seen(pgrep_out, nonce, pid):
+    """True when the guest's `pgrep -af mcp-proof-` lists exactly one process whose arguments end in this
+    session's nonce, with the PID the trusted host reported. Refuses floods (more than MAX_PROC_LINES)."""
+    lines = str(pgrep_out).splitlines()
+    if len(lines) > MAX_PROC_LINES:
+        return False
+    hits = [l.split(None, 1)[0] for l in lines if l.rstrip().endswith(" " + PROOF_TAG + nonce)]
+    return len(hits) == 1 and hits[0] == str(pid)
+
+
 def prove_same_machine(basis, guest_read, guest_boot):
     """'proven', 'refuted' (another machine) or None (no decision). guest_read(argv) runs one fixed
-    guest-agent read and returns its output or None; it runs while the trusted-host session is open."""
+    guest-agent read and returns its output or None; both reads run while the trusted-host session is open
+    and before the server learns that session's endpoints and PID."""
+    import secrets
     import threading
+    nonce = secrets.token_hex(16)
     seen = {}
-    t = threading.Thread(target=lambda: seen.update(host=basis_session(basis)), daemon=True)
+    t = threading.Thread(target=lambda: seen.update(host=basis_session(basis, nonce)), daemon=True)
     t.start()
     time.sleep(SESSION_SETTLE)
-    guest = guest_read(CONN_ARGV)
+    sockets = guest_read(CONN_ARGV)
+    procs = guest_read(PROC_ARGV)
     t.join(SESSION_HOLD + 30)
     host = None if t.is_alive() else seen.get("host")
     if host is None:
         return None
     if host["boot"] != guest_boot:
         return "refuted"
-    return "proven" if guest is not None and connection_seen(guest, host["conn"]) else None
+    if host["conn"] is not None and sockets is not None and connection_seen(sockets, host["conn"]):
+        return "proven"
+    return "proven" if procs is not None and process_seen(procs, nonce, host["pid"]) else None
 
 
 def basis_of(resolved):

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.2
+
+Guest identity on hosts reached through Tailscale SSH (v0.14 live acceptance). No tool name, schema, annotation, risk class or approval route changed.
+
+- The live-session proof read the guest's TCP connections only. Tailscale SSH serves sessions from `tailscaled`, with no kernel socket on the SSH port, so configured hosts reached that way stayed `verification_pending`. The trusted-host session now also carries a fresh server nonce as its `$0` and reports its PID; one more fixed guest-agent read (`pgrep -af mcp-proof-`) proves the same machine when it lists exactly one process ending in that nonce with that PID. Either proof suffices; a different boot_id still refutes, and nothing is written in the guest.
+
 ## 0.15.1
 
 Onboarding with an existing everyday account (owner decision: `HOMELAB_ONBOARDING_USER` set to the login user present on nearly every guest). No tool name, input schema, annotation, risk class or approval route changed; one reviewed evidence-only output field.

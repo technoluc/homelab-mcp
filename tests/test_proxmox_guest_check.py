@@ -52,11 +52,12 @@ JOURNAL = ("2026-12-17T10:00:00+0000 node-c app[1]: starting\n"
 class Guest:
     """Fake pvesh behind the existing allowlist: records argv, returns scripted exec results."""
     def __init__(self, out="", code=0, exited=True, polls=1, config="agent: 1", state="running", truncated=False,
-                 guest=None, create=None, uuid=UUID, genid=GENID, host_key=KEY_BLOB, boot=BOOT, sessions=SS_SESSION):
+                 guest=None, create=None, uuid=UUID, genid=GENID, host_key=KEY_BLOB, boot=BOOT, sessions=SS_SESSION, procs=""):
         self.out, self.code, self.exited, self.polls, self.config, self.state = out, code, exited, polls, config, state
         self.truncated, self.guest, self.create = truncated, guest or {}, create
         self.uuid, self.genid, self.host_key, self.key_read, self.boot = uuid, genid, host_key, False, boot
         self.sessions, self.conn_read = sessions, False
+        self.procs, self.proc_read = procs, False
         self.runs = []
 
     def run(self, host, args, timeout=30):
@@ -79,6 +80,12 @@ class Guest:
         if args[1] == "create" and route.endswith("/agent/exec") and args[3:-2][1::2] == g.CONN_ARGV:
             self.conn_read = True
             return self.ok({"pid": 4344})
+        if args[1] == "create" and route.endswith("/agent/exec") and args[3:-2][1::2] == g.PROC_ARGV:
+            self.proc_read = True
+            return self.ok({"pid": 4345})
+        if route.endswith("/agent/exec-status") and self.proc_read:
+            self.proc_read = False
+            return self.ok({"exited": 1, "exitcode": 0 if self.procs else 1, "out-data": self.procs})
         if route.endswith("/agent/exec-status") and self.conn_read:
             self.conn_read = False
             return self.ok({"exited": 1, "exitcode": 0, "out-data": self.sessions})
@@ -100,7 +107,7 @@ class Guest:
         return {"exit_code": 0, "output": json.dumps(data)}
 
     def execs(self):
-        return [a for a in self.runs if a[1] == "create" and a[3:-2][1::2] not in (g.HOST_KEY_ARGV, g.CONN_ARGV)]
+        return [a for a in self.runs if a[1] == "create" and a[3:-2][1::2] not in (g.HOST_KEY_ARGV, g.CONN_ARGV, g.PROC_ARGV)]
 
 
 def bound(uuid=UUID, genid=GENID, blob=KEY_BLOB, basis="configured:node-c"):
@@ -119,7 +126,7 @@ def check(guest, profile, policy="failed_units,service_status,listening_ports,re
     with patch.dict(p.os.environ, env, clear=True), patch("core.run", side_effect=guest.run), \
          patch.object(g, "POLL_SECONDS", 0), patch.object(g, "configured_host_keys", return_value=list(trusted)), \
          patch.object(g, "SESSION_SETTLE", 0), \
-         patch.object(g, "basis_session", return_value=None if host_boot is None else {"conn": CONN, "boot": host_boot}):
+         patch.object(g, "basis_session", return_value=None if host_boot is None else {"conn": CONN, "boot": host_boot, "pid": 4711}):
         return g.guest_check("1", 118, profile, **kw)
 
 
