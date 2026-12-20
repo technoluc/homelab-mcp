@@ -11,8 +11,9 @@ MAX_EDGES=4096
 def discovery_state(guest,configured,onboarded):
     """A1 discovery: which management path covers a guest. Grants nothing; identity is verified elsewhere."""
     if guest["template"]: return "template"
-    if guest.get("host_candidate") in configured: return "configured"
+    # A registration names exactly this guest; snapshot hosts include verified onboarded hosts (v0.16 parity).
     if onboarded.get((guest["_slot"],guest["vmid"])): return "onboarded"
+    if guest.get("host_candidate") in configured: return "configured"
     return "discovered"
 
 def build(snapshot,pve,arcane,onboarded=None,network=None,onboarded_addresses=None):

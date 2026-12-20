@@ -182,7 +182,7 @@ def collect(hosts):
         cidrs, _ = diagnostics.policy()
     except Exception:
         return {"status": "unknown", "reason": "policy_invalid", "reads": {}}
-    selected = sorted(h for h in hosts if h in core.HOSTS)[:MAX_HOSTS]
+    selected = sorted(h for h in hosts if core.managed_host(h))[:MAX_HOSTS]
     if not selected:
         return {"status": "not_configured", "reads": {}}
 
@@ -236,7 +236,8 @@ def merge(network, hosts, guests, onboarded_addresses):
     for key, p in sorted(peers.items()):
         host = p["self_of"] or next((by_addr[i] for i in p["ips"] if i in by_addr), None)
         alias = next((onboarded_addresses[x] for x in [p.get("dns_name"), *p["ips"]] if x and x in onboarded_addresses), None)
-        management = "configured" if host else "onboarded" if alias else "discovered"
+        management = ("onboarded" if alias or (host and host not in core.HOSTS) else
+                      "configured" if host else "discovered")
         counts[management] += 1
         nid = "tailscale:" + key
         short = (p.get("dns_name") or "").split(".")[0] or p.get("hostname")
@@ -268,7 +269,7 @@ def merge(network, hosts, guests, onboarded_addresses):
         host = by_addr.get(ip) or by_mac.get(n["mac"])
         guest = guests.get(n["mac"])
         alias = onboarded_addresses.get(ip)
-        management = ("configured" if host else "onboarded" if alias else
+        management = ("onboarded" if alias or (host and host not in core.HOSTS) else "configured" if host else
                       guest[2] if guest and guest[2] in counts else "discovered")
         counts[management] += 1
         nid = "lan:" + ip

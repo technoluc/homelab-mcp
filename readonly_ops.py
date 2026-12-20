@@ -174,7 +174,7 @@ def file_probe(host, root, relative, mode="stat"):
     core.ssh_target(host)
     roots = json.loads(os.getenv("READONLY_FILE_ROOTS", "{}"))
     # Explicit per-host configuration remains authoritative, including {}.
-    native_transfers = host in core.HOSTS and host not in roots and root == "transfers"
+    native_transfers = core.managed_host(host) and host not in roots and root == "transfers"
     allowed = roots.get(host, DEFAULT_ROOTS.get(host, {}))
     if (not native_transfers and root not in allowed) or mode not in ("stat", "sha256"):
         raise ValueError("Unsupported file scope or operation")

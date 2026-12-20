@@ -44,6 +44,15 @@ SAMPLE_SCRIPT = "touch /tmp/homelab-approval-test"
 # Text corrections reviewed for v0.13.1: key -> (reason, sha256 of the approved new text).
 # Any other text change, or a further edit of these texts, fails until reviewed here.
 TEXT_CHANGES_ALLOWED = {
+    "list_servers": (
+        "v0.16 host parity (owner 20:44): list every managed host, configured and verified onboarded",
+        "2e9ecd991c29ce8c7f0b7a9ca06040955349ad62dde24bff1ceca821dfd87842"),
+    "ssh_exec": (
+        "v0.16 host parity + redirect (owner 20:44): onboarded hosts equal; a script the read-only profile covers is redirected to readonly_exec",
+        "c9cea4455ea69dd5482ca6cb62ca66f2e1bdc10e97f69c3b20ffe13620e50df2"),
+    "sudo_exec": (
+        "v0.16 host parity + redirect (owner 20:44): central sudo on onboarded hosts; read-only sudo diagnostics redirected to readonly_exec",
+        "dcda337c352574be1e4a67abb1e2cdbc5415c5143b294ba9e8be79c491fa2e1a"),
     "prepare_host_onboarding": (
         "v0.16 Option S1 (owner decision): no sudo unless the owner switches on the central sudo password; Docker never",
         "f72da233e85677a685b9a79570d00fd49f9e8455065077ff771201491e5e59d3"),

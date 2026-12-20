@@ -167,7 +167,7 @@ def request(policy_id,request_key):
             if kind!=ACTION or body.get('policy_id')!=policy_id or body.get('host')!=host or ledger.digest(body)!=fp:
                 raise ValueError('Request key already bound to another immutable scope')
             return {'id':token,'state':state,'authorization':evidence(body),'existing':True}
-        body=scope(policy_id,core.HOSTS);token=secrets.token_urlsafe(24)
+        body=scope(policy_id,core.managed_hosts());token=secrets.token_urlsafe(24)
         db.execute('INSERT INTO actions VALUES (?,?,?,?,?,?,?)',(token,body['host'],json.dumps(body),ACTION,int(time.time())+body['queue_seconds'],'queued',''))
         db.execute('INSERT INTO routine_requests_v1 VALUES (?,?,?,?)',(request_key,token,ledger.digest(body),json.dumps(evidence(body))))
         latency_ops.enqueue(db,token)
@@ -180,7 +180,7 @@ def execute(token,host,raw):
         body=json.loads(raw)
         with core.transaction() as db:
             row=db.execute('SELECT scope_digest FROM routine_requests_v1 WHERE action_id=?',(token,)).fetchone()
-        if not row or row[0]!=ledger.digest(body) or scope(body['policy_id'],core.HOSTS)!=body or body['host']!=host:
+        if not row or row[0]!=ledger.digest(body) or scope(body["policy_id"],core.managed_hosts())!=body or body['host']!=host:
             raise ValueError('scope changed')
     except (ValueError,TypeError,KeyError,AttributeError):
         return {'exit_code':125,'output':'Owner policy unavailable or changed; no remote command started.','outcome':'policy_not_confirmed_before_execution'}

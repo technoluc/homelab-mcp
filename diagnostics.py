@@ -18,8 +18,7 @@ def host_clock(host):
     """Fixed date read; skew includes SSH latency, so only differences above a few seconds matter."""
     import time
     from datetime import datetime, timezone
-    if core.onboarded_entry(host) is None:
-        checked_host(host)
+    checked_host(host)
     before = time.time(); r = run(host, ["date", "+%s %z %Z"]); after = time.time()
     try:
         epoch, offset, zone = str(r.get("output", "")).split()[:3]
@@ -39,8 +38,10 @@ def checked_name(value):
     return value
 
 def checked_host(host):
-    if host not in HOSTS:
-        raise ValueError("Unknown configured host")
+    """Configured or verified onboarded managed host (v0.16 host parity)."""
+    import core
+    if not core.managed_host(host):
+        raise ValueError("Unknown managed host")
     return host
 
 def checked_system_host(host):

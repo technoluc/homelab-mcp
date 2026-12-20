@@ -78,7 +78,8 @@ class FixedDiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'diagnostic_exec\(host="node-a", command="df -h", elevate=true\)'):
             ai.refuse_fixed_diagnostic("node-a", "df -h", True)
         self.assertIsNone(ai.refuse_fixed_diagnostic("node-a", "df -h", True, "wf", "step"))
-        self.assertIsNone(ai.refuse_fixed_diagnostic("node-a", "df -h /data", True))
+        with self.assertRaisesRegex(ValueError, "readonly_exec"):
+            ai.refuse_fixed_diagnostic("node-a", "df -h /data", True)
 
 
 class SignalTests(unittest.TestCase):

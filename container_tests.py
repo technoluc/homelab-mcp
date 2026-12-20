@@ -24,7 +24,7 @@ MAX_ARGS = 64
 
 
 def validate(host, image, command, entrypoint, network, timeout, pull):
-    if host not in core.HOSTS:
+    if not core.managed_host(host):
         raise ValueError("Test containers run on a managed Docker host")
     if not isinstance(image, str) or not IMAGE.fullmatch(image):
         raise ValueError("Image: registry/name[:tag][@sha256:digest]")

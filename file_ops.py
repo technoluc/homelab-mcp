@@ -394,7 +394,7 @@ def export_part(token,offset):
 
 def prepare_page(host,config,workflow_id=None,step_key=None):
     if host in core.NAS_HOSTS: raise ValueError('QNAP has no configured Tailscale page endpoint; use direct file_upload or file_download')
-    if host not in core.HOSTS: raise ValueError('Unknown host')
+    if not core.managed_host(host): raise ValueError('Unknown host')
     import workflow_ops
     operation='file:'+config['mode']+'-page'
     # Validate exact scope even without an optional workflow binding.
@@ -466,7 +466,7 @@ def transfer_evidence(result, config):
 
 
 def execute_page(token,host,config):
-    if host not in core.HOSTS: raise ValueError('Tailscale page host not supported')
+    if not core.managed_host(host): raise ValueError('Tailscale page host not supported')
     import transfer_session
     private=transfer_session.register(core.transaction,token,host,config)
     source=transfer_session.remote_source()+'\n'+Path(__file__).with_name('transfer_page.py').read_text()

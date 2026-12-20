@@ -66,32 +66,73 @@ PASSWORD_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['sudo']
 DOCKER_SUDO_HOSTS = {name for name, spec in CONFIG['hosts'].items() if spec['docker_requires_sudo']}
 
 # v0.16 Option S1 (owner decision 2026-12-19): one central sudo password, entered once through the owner
-# secret page into the app environment. A per-host SUDO_PASSWORD_<ALIAS> still wins. Onboarded hosts use
-# sudo only when HOMELAB_ONBOARDED_SUDO=password (off by default); approval follows risk unchanged.
+# secret page into the app environment. A per-host SUDO_PASSWORD_<ALIAS> still wins. v0.16 host parity: a
+# verified onboarded host is a password-sudo host like any configured one (HOMELAB_ONBOARDED_SUDO=off opts
+# out); approval follows risk unchanged.
 SUDO_DEFAULT_ENV='HOMELAB_SUDO_PASSWORD_DEFAULT'
 ONBOARDED_SUDO_ENV='HOMELAB_ONBOARDED_SUDO'
 
 def onboarded_sudo_enabled():
     value=os.getenv(ONBOARDED_SUDO_ENV,'').strip().lower()
-    if value in ('','off','none'): return False
-    if value=='password': return True
-    raise ValueError('Invalid '+ONBOARDED_SUDO_ENV+' (use password or leave empty)')
+    if value in ('','on','password'): return True
+    if value in ('off','none'): return False
+    raise ValueError('Invalid '+ONBOARDED_SUDO_ENV+' (leave empty, or off to opt out)')
 
 def password_sudo_host(host):
-    """Hosts whose sudo needs the stored password: configured password-sudo hosts and, when switched on,
-    verified onboarded hosts."""
+    """Hosts whose sudo needs the stored password: configured password-sudo hosts and verified onboarded
+    hosts (unless the owner opted out)."""
     if host in PASSWORD_HOSTS: return True
     try:
         return onboarded_entry(host) is not None and onboarded_sudo_enabled()
     except ValueError:
         return False
 
+_DOCKER_ACCESS={}  # onboarded alias -> (expires, account in the docker group)
+DOCKER_ACCESS_TTL=300
+
 def docker_needs_sudo(host):
-    return host in DOCKER_SUDO_HOSTS
+    """Configured hosts: owner configuration. Verified onboarded hosts: the account's real access, read
+    from `id -nG` (cached): docker group -> plain docker, otherwise docker through sudo."""
+    if host in DOCKER_SUDO_HOSTS: return True
+    if host in HOSTS or onboarded_entry(host) is None: return False
+    now=time.time()
+    cached=_DOCKER_ACCESS.get(host)
+    if cached is None or cached[0]<now:
+        try:
+            r=_run(host,['id','-nG'],timeout=15)
+            in_group=r.get('exit_code')==0 and 'docker' in str(r.get('output','')).split()
+        except Exception:
+            in_group=False
+        cached=_DOCKER_ACCESS[host]=(now+DOCKER_ACCESS_TTL,in_group)
+    return not cached[1]
+
+def managed_host(host):
+    """v0.16 host parity: a configured managed host or a verified onboarded host. Every tool that works on
+    a managed host uses this one rule; how a host was added never limits what it can do."""
+    return host in HOSTS or onboarded_entry(host) is not None
+
+class ManagedHostSet:
+    """Live membership view for callers that take a host collection (widgets): configured or verified onboarded."""
+    def __contains__(self,host): return managed_host(host)
+    def __iter__(self): return iter(managed_hosts())
+
+MAX_MANAGED_HOSTS=32
+
+def managed_hosts():
+    """Alias -> SSH target for configured managed hosts plus verified onboarded hosts (configured wins)."""
+    out=dict(HOSTS)
+    try:
+        import onboarding
+        for r in onboarding.registered():
+            if r['alias'] not in out and onboarded_entry(r['alias']) is not None:
+                out[r['alias']]=r['user']+'@'+r['address']
+    except Exception:
+        pass
+    return out
 
 def onboarded_entry(host):
     """A verified host from the onboarding registry (owner-approved card: guest, address, user and
-    pinned host key). Configured names always win; no sudo; None when onboarding is off."""
+    pinned host key). Configured names always win; None when onboarding is off."""
     if not isinstance(host,str) or host in HOSTS or host in NAS_HOSTS or host in PVE_HOSTS:
         return None
     try:
@@ -107,8 +148,10 @@ def ssh_target(host):
         return HOSTS[host]
     if host in PVE_HOSTS:
         return PVE_HOSTS[host]
-    # Onboarded hosts are deliberately not here: file transfers, node diagnostics and workflows that
-    # validate with ssh_target stay configuration-only. They are reachable only through known_host/run.
+    entry=onboarded_entry(host)
+    if entry is not None:
+        # Validation and display only: ssh_command connects with the registration's pinned host key.
+        return entry['user']+'@'+entry['address']
     raise ValueError('Unknown host')
 
 def known_host(host):
@@ -209,8 +252,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         if elevate: raise ValueError('Proxmox node: the SSH account is already root; do not request sudo')
         target=PVE_HOSTS[host]
     elif (onboarded:=onboarded_entry(host)) is not None:
-        if (elevate or (args and args[0]=='sudo')) and not password_sudo_host(host): raise ValueError('Onboarded host: no sudo')
-        if args and args[0]=='sudo': raise ValueError('Onboarded host: request elevation, not a sudo command')
+        if elevate and not password_sudo_host(host): raise ValueError('Onboarded host: sudo switched off by the owner ('+ONBOARDED_SUDO_ENV+'=off)')
         target=onboarded['user']+'@'+onboarded['address']
     else:
         raise ValueError('Unknown host')
@@ -348,7 +390,7 @@ def _run(host, args, *, elevate=False, timeout=30, stream_script=False, projecti
         truncated=total>65536
         data=bytes(head)+(b'\n[... output truncated ...]\n' if truncated else b'')+bytes(tail)
         result=data.decode('utf-8','replace')
-        result=redact(result)
+        result=redact_output(result)
         if timed_out: result+='\nSSH timeout; remote outcome may be unknown'
         delivery_failed=(stream_script or input_data is not None) and write_failed and not timed_out and p.returncode==0
         if delivery_failed: result+='\nScript input delivery unconfirmed; inspect target before retrying'
@@ -368,7 +410,7 @@ def container_id(value):
 
 def prepare(host, container, action, workflow_id=None, step_key=None):
     container_id(container)
-    if host not in HOSTS or action not in ACTIONS: raise ValueError('Invalid target/action')
+    if not managed_host(host) or action not in ACTIONS: raise ValueError('Invalid target/action')
     if (workflow_id is None) != (step_key is None):
         raise ValueError('Provide both workflow_id and step_key, or neither')
     if workflow_id is not None:
@@ -721,7 +763,7 @@ def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, st
     intent=action_intent.validate(intent)
     if host in PVE_HOSTS and elevate: raise ValueError('Proxmox node: the SSH account is already root; prepare with elevate=false (ssh_exec)')
     if elevate and onboarded_entry(host) is not None and not password_sudo_host(host):
-        raise ValueError('Onboarded host: no sudo (ssh_exec only; the owner can enable '+ONBOARDED_SUDO_ENV+'=password)')
+        raise ValueError('Onboarded host: sudo switched off by the owner ('+ONBOARDED_SUDO_ENV+'=off); use ssh_exec')
     if elevate and not sudo_secret_ok(host):
         # Fail before a card exists: an approval would only end in exit 126.
         raise ValueError('sudo on '+host+' needs a password, but neither '+sudo_secret_name(host)+' nor '+SUDO_DEFAULT_ENV+' is configured in this deployment. '
@@ -1174,13 +1216,50 @@ def secret_env_names():
     fixed=('OIDC_CLIENT_SECRET','MCP_JWT_SIGNING_KEY','COOLIFY_API_TOKEN',SUDO_DEFAULT_ENV)
     return fixed+tuple(sorted(n for n in os.environ if n.startswith('SUDO_PASSWORD_')))
 
+SECRET_KEY_NAME=re.compile(r'(?i)^(?:.*[_-])?(?:password|passwd|token|secret|api[_-]?key|authorization)$')
+
 def redact(value):
     for name in secret_env_names():
         secret=os.getenv(name)
         if secret: value=value.replace(secret,'[REDACTED]')
-    value=re.sub(r'(?i)(\b(?:password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*)[^\r\n]+',r'\1[REDACTED]',value)
+    value=re.sub(r'(?i)((?<![A-Za-z0-9])(?:password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*)[^\r\n]+',r'\1[REDACTED]',value)
+    # Separate-value flags (--password x) and URL userinfo (scheme://user:pass@host).
+    value=re.sub(r'(?i)((?:^|\s)--?(?:password|passwd|token|secret|api[_-]?key)[ \t]+)(?!-)\S+',r'\1[REDACTED]',value)
+    value=re.sub(r'(?i)\b([a-z][a-z0-9+.-]{1,15}://[^/\s:@]{1,128}:)[^@\s/]{1,256}@',r'\1[REDACTED]@',value)
     value=re.sub(r'(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)','[REDACTED PRIVATE KEY]',value)
     return value
+
+def _redact_tree(value):
+    if isinstance(value,str): return redact(value)
+    if isinstance(value,list): return [_redact_tree(x) for x in value]
+    if isinstance(value,dict):
+        return {k:('[REDACTED]' if isinstance(v,str) and isinstance(k,str) and SECRET_KEY_NAME.match(k) else _redact_tree(v)) for k,v in value.items()}
+    return value
+
+def redact_output(text):
+    """Redact command output without breaking JSON: a JSON document (or JSON lines) is redacted per string
+    value, so a secret inside one field (a guest log line in pvesh exec-status, an env entry in docker
+    inspect) cannot swallow the rest of the document. Everything else is redacted as text."""
+    stripped=text.strip()
+    if stripped[:1] in ('{','['):
+        try:
+            data=json.loads(stripped)
+            clean=_redact_tree(data)
+            # Unchanged documents keep their exact bytes (and formatting).
+            return text if clean==data else json.dumps(clean,ensure_ascii=False,indent=2 if '\n' in stripped else None)
+        except ValueError:
+            pass
+        # JSON lines: only when every non-empty line is JSON; mixed text keeps whole-text redaction
+        # (a private-key block can span lines).
+        try:
+            def one(line):
+                if not line.strip(): return line
+                data=json.loads(line); clean=_redact_tree(data)
+                return line if clean==data else json.dumps(clean,ensure_ascii=False)
+            return '\n'.join(one(line) for line in text.split('\n'))
+        except ValueError:
+            pass
+    return redact(text)
 
 def progress_table(db):
     db.execute('CREATE TABLE IF NOT EXISTS job_progress (id TEXT PRIMARY KEY, stage TEXT NOT NULL, details TEXT NOT NULL, logs TEXT NOT NULL, updated INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)')
