@@ -182,6 +182,14 @@ class MergeTests(unittest.TestCase):
         for word in ("user", "key", "credential", "sudo", "scope"):
             self.assertNotIn(word, text)
 
+    def test_nas_is_configured_not_onboarded(self):
+        # 0.16.2 live regression: the configured NAS (not in core.HOSTS) was counted as onboarded.
+        hosts = {"qnap": {"addresses": ["192.0.2.30"], "macs": []}}
+        nodes, _, summary = n.merge(self.reads(), hosts, {}, {})
+        by = {x["id"]: x for x in nodes}
+        self.assertEqual((by["lan:192.0.2.30"]["management"], by["lan:192.0.2.30"]["onboarded_alias"]), ("configured", None))
+        self.assertEqual(summary["management"]["onboarded"], 0)
+
     def test_ip_address_without_magic_dns(self):
         nodes, _, summary = n.merge(self.reads(magic=False), {}, {}, {})
         by = {x["id"]: x for x in nodes}
