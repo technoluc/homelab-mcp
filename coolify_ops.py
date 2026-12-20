@@ -144,13 +144,17 @@ def snapshot(host,uuid):
     return sorted(rows,key=lambda x:x['name'])
 
 def prepare_update(host,uuid,timeout=1200,workflow_id=None,step_key=None):
-    if host not in core.HOSTS: raise ValueError('Unknown target host')
+    if not isinstance(host,str) or not core.managed_host(host): raise ValueError('Unknown target host')
     if not 120<=timeout<=3600: raise ValueError('Timeout must be 120-3600 seconds')
     import workflow_ops
     valid_uuid(uuid)
     parameters={'timeout':timeout}
     workflow_ops.adapter_preflight(workflow_id,step_key,host,'coolify:update',uuid,parameters)
     s=service(uuid)
+    import batch_ops
+    # Host parity: a mapped host (configured, or onboarded with a freshly proven mapping) must be the service's server.
+    if host in batch_ops.COOLIFY_SERVERS and s.get('server_uuid')!=batch_ops.COOLIFY_SERVERS.confirm(host):
+        raise ValueError('Coolify server does not match target host')
     before=snapshot(host,uuid)
     if not before or not any(c['state']=='running' for c in before):
         raise ValueError('No running stack found on this host; verify resource and target')

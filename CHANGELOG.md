@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.5
+
+Host parity (owner review 2026-12-20). No tool name, schema, description, risk class or approval route changed.
+
+- `coolify_update` (single service) accepted only configured hosts. It now uses the same host rule as every tool (`core.managed_host`), keeps its identity check (the service's named components on the host, read over the pinned SSH key) and its card, and on a mapped host also requires the service's Coolify server to be that host's (freshly proven for onboarded hosts), like the batch route.
+- Regression test: no tool refuses a host on configuration alone.
+
 ## 0.16.4
 
 Host parity work packages and network segments (owner assignment of 2026-12-20). No tool name, input schema, annotation, risk class or approval route changed.

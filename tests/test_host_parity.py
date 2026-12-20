@@ -65,3 +65,17 @@ class RedactOutputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostGateTests(unittest.TestCase):
+    def test_no_tool_gates_a_host_on_configuration_alone(self):
+        # Review 2026-12-20 found prepare_update still raising on `host not in core.HOSTS`. Every host gate uses
+        # core.managed_host (AGENTS.md); a configuration-only test on the same line as a refusal is a parity bug.
+        import pathlib
+        import re
+        gate = re.compile(r"not in (core\.)?HOSTS\b.*raise")
+        root = pathlib.Path(__file__).resolve().parent.parent
+        found = [f"{p.name}:{n}" for p in sorted(root.glob("*.py"))
+                 for n, line in enumerate(p.read_text().splitlines(), 1)
+                 if gate.search(line) and "managed_host" not in line and "onboarded_entry" not in line]
+        self.assertEqual(found, [])

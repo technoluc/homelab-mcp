@@ -644,6 +644,27 @@ class ExistingToolsTests(Base):
         with self.assertRaises(ValueError):
             coolify_ops.server_host_keys('192.0.2.9; id', 22)
 
+    def test_individual_coolify_update_works_on_an_onboarded_host(self):
+        # Review 2026-12-20: prepare_update was configured-only. Same rule as every tool (core.managed_host), same
+        # identity check (exact component on the host over the pinned key) and the same card.
+        import batch_ops
+        import coolify_ops
+        self.onboard()
+        uuid = "f" * 24
+        svc = {'uuid': uuid, 'name': 'Demo', 'server': 'vm', 'server_uuid': 'c' * 24, 'compose_hash': 'a' * 64,
+               'applications': ['web'], 'databases': []}
+        running = [{'name': '/web-' + uuid, 'id': 'a' * 64, 'image_id': 'sha256:x', 'tag': 'web:1', 'state': 'running', 'health': 'healthy'}]
+        with patch.object(coolify_ops, 'service', return_value=svc), patch.object(coolify_ops, 'snapshot', return_value=running), \
+                patch.object(batch_ops, 'COOLIFY_SERVERS', batch_ops._CoolifyServers({})), \
+                patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': ('c' * 24, 22)}), \
+                patch.object(coolify_ops, 'server_host_keys', return_value={" ".join(HOST_KEY.split()[:2])}):
+            card = coolify_ops.prepare_update('fresh-vm', uuid)
+            self.assertEqual((card['host'], core.status(card['id'])['state']), ('fresh-vm', 'pending'))
+            with patch.dict(svc, {'server_uuid': 'd' * 24}), self.assertRaisesRegex(ValueError, 'does not match'):
+                coolify_ops.prepare_update('fresh-vm', uuid)  # proven mapping points elsewhere: refused
+        with self.assertRaisesRegex(ValueError, 'Unknown target host'):
+            coolify_ops.prepare_update('not-registered', uuid)
+
     def test_address_choice_follows_the_central_diagnostic_policy(self):
         # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.
         with patch.dict(p.os.environ, {'DIAGNOSTIC_CIDRS': '198.51.100.0/24'}):
