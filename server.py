@@ -832,7 +832,7 @@ def coolify_app_configure(application_uuid:str,set:dict[str,str]|None=None,unset
 def coolify_service_status(host:str,service_uuid:str,include_configuration:bool=False)->dict:
     """Read service identity, runtime container status, image IDs and health; no mutation. With include_configuration, return scoped HTTPS component domains, configuration hashes and approved non-secret environment key names/verification only, never actual values. Compare with verified native configuration history; metadata evidence is not rollback verification. Unsupported configurations fail closed."""
     reads={'service':lambda:coolify_ops.service(service_uuid),'containers':lambda:coolify_ops.snapshot(host,service_uuid)}
-    if host in HOSTS and isinstance(service_uuid,str) and coolify_ops.UUID.fullmatch(service_uuid):
+    if core.managed_host(host) and isinstance(service_uuid,str) and coolify_ops.UUID.fullmatch(service_uuid):
         # v0.15 E2: two independent read-only lookups (Coolify metadata, stack containers), bounded parallel.
         result=diagnostics.read_parallel(reads,max_workers=2)
     else:
