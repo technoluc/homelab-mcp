@@ -338,6 +338,39 @@ class IntentCardTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([j["id"] for j in core.recent_jobs()], [action["id"]])
 
 
+    async def test_redirect_names_a_registered_tool_and_runs_the_same_command(self):
+        # Owner 2026-12-20: the redirect must name the real MCP tool and be followable as given.
+        from fastmcp import Client
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {**ENV, "XDG_DATA_HOME": directory}, clear=True), patch.object(core, "DATA", Path(directory)):
+                import server
+                async with Client(server.mcp) as client:
+                    tools = {tool.name for tool in await client.list_tools()}
+                    cases = [("ssh_exec", "journalctl -u ssh -n 50 | tail -n 5", False),
+                             ("ssh_exec", "sudo journalctl -u ssh -n 5", True),
+                             ("sudo_exec", "grep -c sshd /var/log/auth.log", True)]
+                    for tool, script, elevated in cases:
+                        with self.assertRaises(Exception) as caught:
+                            await client.call_tool(tool, {"host": "node-a", "script": script, "timeout": 30})
+                        message = str(caught.exception)
+                        name, args = re.search(r"call (\w+)\((.*)\) directly", message).groups()
+                        self.assertIn(name, tools)
+                        kwargs = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|true|false|\d+)', args)}
+                        self.assertEqual(kwargs["timeout"], 30)
+                        self.assertEqual(kwargs["elevate"], elevated)
+                        self.assertEqual(core.recent_jobs(), [])  # no card, nothing queued
+                        calls = []
+                        def fake(host, argv, elevate=False, timeout=None, **kw):
+                            calls.append((host, argv, elevate, timeout))
+                            return {"exit_code": 0, "output": "ok\n"}
+                        with patch.object(core, "_run", side_effect=fake):
+                            result = (await client.call_tool(name, kwargs)).structured_content
+                        self.assertEqual(result["approval"], "none_required")
+                        host, argv, elevate, timeout = calls[-1]
+                        # The card would have run [shell, -c, script] with this elevation and timeout.
+                        self.assertEqual((host, argv[:2], elevate, timeout), ("node-a", [core.shell_for_host("node-a"), "-c"], elevated, 30))
+                        self.assertEqual(argv[2], "set -o pipefail; " + script.removeprefix("sudo "))
+
 class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
     async def test_reported_server_release_version(self):
         from fastmcp import Client

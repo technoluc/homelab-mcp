@@ -87,23 +87,24 @@ def password_sudo_host(host):
     except ValueError:
         return False
 
-_DOCKER_ACCESS={}  # onboarded alias -> (expires, account in the docker group)
+_DOCKER_ACCESS={}  # onboarded alias -> (expires, account reaches the Docker daemon without sudo)
 DOCKER_ACCESS_TTL=300
 
 def docker_needs_sudo(host):
-    """Configured hosts: owner configuration. Verified onboarded hosts: the account's real access, read
-    from `id -nG` (cached): docker group -> plain docker, otherwise docker through sudo."""
+    """Configured hosts: owner configuration. Verified onboarded hosts: the account's real access, proven by
+    asking the daemon itself (`docker version` without sudo, cached), not by group membership: a group can be
+    stale for the session, rootless or socket permissions can differ. Reaches it -> plain docker, else sudo."""
     if host in DOCKER_SUDO_HOSTS: return True
     if host in HOSTS or onboarded_entry(host) is None: return False
     now=time.time()
     cached=_DOCKER_ACCESS.get(host)
     if cached is None or cached[0]<now:
         try:
-            r=_run(host,['id','-nG'],timeout=15)
-            in_group=r.get('exit_code')==0 and 'docker' in str(r.get('output','')).split()
+            r=_run(host,['docker','version','--format','{{.Server.Version}}'],timeout=15)
+            direct=r.get('exit_code')==0 and bool(str(r.get('output','')).strip())
         except Exception:
-            in_group=False
-        cached=_DOCKER_ACCESS[host]=(now+DOCKER_ACCESS_TTL,in_group)
+            direct=False
+        cached=_DOCKER_ACCESS[host]=(now+DOCKER_ACCESS_TTL,direct)
     return not cached[1]
 
 def managed_host(host):

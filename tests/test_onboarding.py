@@ -536,15 +536,20 @@ class ExistingToolsTests(Base):
         self.assertEqual(diagnostics.checked_system_host('fresh-vm'), 'fresh-vm')
         self.assertEqual(diagnostics.host_target('fresh-vm'), '192.168.40.77')
         diagnostics.validate_target('fresh-vm', 22)
-        with patch.object(core, '_run', return_value={'exit_code': 0, 'output': 'homelab-mcp docker'}):
+        # Docker rights are proven against the daemon (owner 2026-12-20), not read from group membership.
+        with patch.object(core, '_run', return_value={'exit_code': 0, 'output': '27.3.1\n'}) as probe:
             core._DOCKER_ACCESS.clear()
-            self.assertFalse(core.docker_needs_sudo('fresh-vm'))  # account in the docker group: plain docker
+            self.assertFalse(core.docker_needs_sudo('fresh-vm'))  # daemon reachable as the account: plain docker
+            self.assertEqual(probe.call_args.args[1], ['docker', 'version', '--format', '{{.Server.Version}}'])
+            self.assertNotIn('elevate', probe.call_args.kwargs)
             stages, programs, elevate = readonly_exec.plan('fresh-vm', 'docker ps')
             self.assertEqual((programs, elevate), (['docker'], False))
             readonly_exec.plan('fresh-vm', 'id', container='app')
-        with patch.object(core, '_run', return_value={'exit_code': 0, 'output': 'homelab-mcp adm'}):
-            core._DOCKER_ACCESS.clear()
-            self.assertTrue(core.docker_needs_sudo('fresh-vm'))  # no docker group: docker through central sudo
+        for denied in ({'exit_code': 1, 'output': 'permission denied while trying to connect to the Docker daemon socket'},
+                       {'exit_code': 0, 'output': ''}):
+            with patch.object(core, '_run', return_value=denied):
+                core._DOCKER_ACCESS.clear()
+                self.assertTrue(core.docker_needs_sudo('fresh-vm'))  # in the group or not: no access -> central sudo
         core._DOCKER_ACCESS.clear()
         with patch.object(core, 'run', return_value={'exit_code': 0, 'output': 'a' * 64}):
             self.assertEqual(core.prepare('fresh-vm', 'a' * 64, 'restart')['host'], 'fresh-vm')  # same container card
