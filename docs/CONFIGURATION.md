@@ -126,8 +126,11 @@ central password; approval follows risk exactly as on configured hosts. The
 installed key line is `restrict`ed but runs as that account, so before the card the
 server reads the account's groups inside the guest and the card names any of
 `sudo`, `wheel`, `admin` or `docker` (sudo rules outside groups are not read).
-Remaining differences are technical only: secret sinks need passwordless sudo, and an
-expired shell card for an alias is never renewed (prepare a new one). A guest whose account
+Coolify server mapping follows automatically (0.16.4): a verified onboarded host whose
+address matches exactly one Coolify server gets that server's UUID; configured mappings
+win. An expired shell card for an alias is renewed only while the registration is the
+same one the card was reviewed for (re-onboarding or revocation needs a new card). The
+one remaining difference is Arcane: agent IDs come only from this file. A guest whose account
 already holds the server key without the onboarding tag is refused: that key
 would bypass `restrict` and could not be revoked by offboarding. Once verified, the alias
 works in every tool that takes a host, without editing this file or redeploying. `onboarded_host_check`
@@ -139,7 +142,9 @@ until a new card finishes it. Names, addresses and guests in this file always wi
 Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
 `HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
 template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for
-systemd `LoadCredential=`) on a managed host with passwordless sudo,
+systemd `LoadCredential=`) on a managed host with passwordless sudo or with its
+sudo password available (host, central default, or onboarded with central sudo on;
+the password unlocks sudo first and never shares a stream with the secret),
 never the NAS or a hypervisor. There is no per-host, per-secret or per-service
 setting. The owner types the value on the Authentik-protected web page
 (`WEB_APPROVALS_ENABLED=true`); it travels on stdin to a fixed program that

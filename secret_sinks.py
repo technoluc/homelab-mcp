@@ -3,7 +3,7 @@
 A sink is a built-in template, never a path or command from a tool argument.
 The operator enables sink kinds centrally with HOMELAB_SECRET_SINKS (default:
 none). There is no configuration per host, secret or service: the target host
-must already be a configured managed host with configured sudo, and the
+must be a managed host (configured or verified onboarded) with sudo, and the
 secret name is a single validated file name inside the template's directory.
 
 Two ways a value reaches a sink, both without passing through the model:
@@ -102,6 +102,18 @@ got=$(sha256sum "$t") ; got=${got%% *}
 say STORED_VERIFIED 0
 '''
 
+# Password-sudo hosts (v0.16 phase 7): stdin is the sudo password line, then the writer's input. Only the
+# first line ever reaches sudo -S (a wrong password ends at EOF of that one line, never reading the secret);
+# the writer then runs under sudo -n with the remaining stdin (a child of this shell, not exec: sudo's cached
+# credential is keyed on its parent process when there is no terminal). Runs as the account; printf is a builtin, so
+# the password is never in an argv. $1.. are passed to the writer unchanged.
+PASSWORD_SUDO_WRAPPER = r'''IFS= read -r p || { echo REFUSED_INPUT; exit 3; }
+printf '%s\n' "$p" | sudo -k -S -p '' -v >/dev/null 2>&1 || { p=; echo REFUSED_SUDO; exit 3; }
+p=
+sudo -n true >/dev/null 2>&1 || { echo REFUSED_SUDO; exit 3; }
+sudo -n -- sh -c "$0" sh "$@"
+'''
+
 # Read: $1 dir, $2 name. Existence only; never the content.
 PROBE_SCRIPT = r'''d=$1; t=$1/$2
 [ -L "$d" ] && { echo REFUSED_TARGET; exit 0; }
@@ -114,7 +126,7 @@ echo REFUSED_TARGET
 
 _WORDS = {'STORED_VERIFIED': 'stored_verified', 'STORED_UNVERIFIED': 'stored_unverified',
           'BLOCKED_SCOPE_CHANGED': 'blocked_scope_changed', 'REFUSED_TARGET': 'refused_target',
-          'REFUSED_INPUT': 'refused_input', 'INPUT_MISMATCH': 'input_mismatch'}
+          'REFUSED_INPUT': 'refused_input', 'INPUT_MISMATCH': 'input_mismatch', 'REFUSED_SUDO': 'refused_target'}
 
 
 def enabled_sinks():
@@ -132,13 +144,18 @@ def check_sink(sink):
 
 
 def check_host(host):
-    """Managed hosts (configured or verified onboarded) with passwordless sudo. Never NAS or hypervisors."""
+    """Managed hosts (configured or verified onboarded) with passwordless sudo or an available sudo password. Never NAS or hypervisors."""
     if not isinstance(host, str) or not core.managed_host(host):
         raise ValueError('Unknown host')
     if host in core.NAS_HOSTS or host in core.PVE_HOSTS:
         raise ValueError('Secret sinks target managed hosts only')
-    if core.password_sudo_host(host) or (host in core.HOSTS and core.CONFIG['hosts'][host].get('sudo') != 'nopasswd'):
-        raise ValueError('Host needs configured passwordless sudo for a root-owned sink (password sudo could read the value as a password attempt)')
+    if core.password_sudo_host(host):
+        if not core.sudo_secret_ok(host):
+            raise ValueError('Host needs its sudo password (or the central one) configured for a root-owned sink')
+    elif host in core.HOSTS and core.CONFIG['hosts'][host].get('sudo') != 'nopasswd':
+        raise ValueError('Host has no configured sudo for a root-owned sink')
+    elif host not in core.HOSTS:
+        raise ValueError('Onboarded host has sudo switched off by the owner; a root-owned sink needs sudo')
     return host
 
 
@@ -224,9 +241,18 @@ def deliver(sink, host, name, value, expect, generation=None):
     if not _lease(host, t['dir'], name):
         return 'blocked_busy'
     payload = hashlib.sha256(value).hexdigest().encode() + b'\n' + bytes(value)
-    argv = ['sh', '-c', WRITE_SCRIPT, 'sh', t['dir'], name, expect] + ([generation] if generation else [])
+    args = [t['dir'], name, expect] + ([generation] if generation else [])
     try:
-        r = core.run(host, argv, elevate=True, timeout=30, input_data=payload, audit_label='secret_sink_write')
+        if core.password_sudo_host(host):
+            password = core.sudo_password(host)
+            if not password or '\n' in password or '\r' in password:
+                return 'refused_target'
+            r = core.run(host, ['sh', '-c', PASSWORD_SUDO_WRAPPER, WRITE_SCRIPT] + args, timeout=30,
+                         input_data=password.encode() + b'\n' + payload, audit_label='secret_sink_write')
+            password = None
+        else:
+            r = core.run(host, ['sh', '-c', WRITE_SCRIPT, 'sh'] + args, elevate=True, timeout=30,
+                         input_data=payload, audit_label='secret_sink_write')
     except Exception:
         return 'outcome_unknown'
     finally:

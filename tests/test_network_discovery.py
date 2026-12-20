@@ -61,6 +61,21 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(out["ts"]["peers"][0][5], ["198.51.100.0/24"])
         self.assertTrue(out["ts"]["magic_dns"])
 
+    def test_probe_reports_the_default_gateway_mac_per_interface(self):
+        neigh = [{"dst": "192.0.2.1", "dev": "eth0", "lladdr": "02:00:00:00:00:AA", "state": ["REACHABLE"]},
+                 {"dst": "192.0.2.10", "dev": "eth0", "lladdr": MAC_HOST, "state": ["REACHABLE"]}]
+        routes = [{"dst": "default", "gateway": "192.0.2.1", "dev": "eth0"}]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "ip"), "w") as f:
+                f.write("#!/bin/sh\nif [ \"$2\" = route ]; then cat <<'EOF'\n" + json.dumps(routes) +
+                        "\nEOF\nelse cat <<'EOF'\n" + json.dumps(neigh) + "\nEOF\nfi\n")
+            os.chmod(os.path.join(d, "ip"), stat.S_IRWXU)
+            env = {**os.environ, "PATH": d + os.pathsep + os.environ.get("PATH", "")}
+            out = json.loads(subprocess.run([sys.executable, "-I", "-c", n.PROBE, json.dumps(CIDRS), n.LOCAL_BRIDGE.pattern],
+                                            capture_output=True, text=True, env=env, timeout=30, check=True).stdout)
+        self.assertEqual(out["gw"], [["02:00:00:00:00:aa", "eth0"]])
+        self.assertEqual(n.parse(out, CIDRS)["gateways"], [{"mac": "02:00:00:00:00:aa", "dev": "eth0"}])
+
     def test_probe_without_tailscale(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "ip")
@@ -181,6 +196,29 @@ class MergeTests(unittest.TestCase):
         text = json.dumps(nodes)
         for word in ("user", "key", "credential", "sudo", "scope"):
             self.assertNotIn(word, text)
+
+    def test_same_subnet_on_another_network_is_a_separate_segment(self):
+        # Live finding B (2026-12-19): a cloud VCN uses the same CIDR as the home LAN; its gateway and hosts
+        # must not merge with home neighbours, collide with them or borrow a home host's identity.
+        home_gw, cloud_gw = "02:00:00:00:01:01", "02:00:00:00:02:01"
+        def read(gw, neigh):
+            return n.parse({**probe_output(neigh=neigh), "gw": [[gw, "eth0"]]}, CIDRS)
+        reads = {"status": "ok", "reads": {
+            "node-a": read(home_gw, [["192.0.2.1", home_gw, "eth0"], ["192.0.2.10", MAC_HOST, "eth0"]]),
+            "node-b": read(home_gw, [["192.0.2.1", home_gw, "eth0"], ["192.0.2.20", MAC_GUEST, "eth0"]]),
+            "cloud-1": read(cloud_gw, [["192.0.2.1", cloud_gw, "eth0"], ["192.0.2.10", MAC_OTHER, "eth0"]]),
+            "legacy": n.parse(probe_output(neigh=[["192.0.2.20", MAC_GUEST, "eth0"]]), CIDRS)}}
+        hosts = {"node-a": {"addresses": ["192.0.2.10"], "macs": [MAC_HOST]}, "cloud-1": {"addresses": ["192.0.2.50"], "macs": []}}
+        nodes, _, summary = n.merge(reads, hosts, {}, {})
+        by = {x["id"]: x for x in nodes}
+        self.assertEqual(summary["address_mac_conflicts"], 0)
+        self.assertEqual(by["lan:192.0.2.1"]["mac"], home_gw)
+        self.assertEqual((by["lan:segment-2:192.0.2.1"]["mac"], by["lan:segment-2:192.0.2.1"]["segment"]), (cloud_gw, "segment-2"))
+        self.assertEqual(by["lan:192.0.2.10"]["host"], "node-a")
+        self.assertIsNone(by["lan:segment-2:192.0.2.10"]["host"])  # same address in the VCN is someone else
+        self.assertEqual(by["lan:192.0.2.20"]["seen_from"], ["legacy", "node-b"])  # no gateway data: largest segment
+        self.assertEqual([(s["id"], s["observers"], s["basis"]) for s in summary["segments"]],
+                         [("lan", ["legacy", "node-a", "node-b"], "default_gateway_mac"), ("segment-2", ["cloud-1"], "default_gateway_mac")])
 
     def test_nas_is_configured_not_onboarded(self):
         # 0.16.2 live regression: the configured NAS (not in core.HOSTS) was counted as onboarded.

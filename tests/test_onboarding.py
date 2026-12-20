@@ -514,12 +514,19 @@ class ExistingToolsTests(Base):
         self.assertIn('UserKnownHostsFile=' + str(ob.known_hosts()), opts)
         self.assertEqual(argv[-3:], ['--', '192.168.40.77', 'uptime'])
         self.assertEqual(argv[argv.index('-l') + 1], 'homelab-mcp')
-        # Review L4 (v0.14): an expired shell card for an alias is never renewed onto a later registration.
+        # Review L4 (v0.14) + §5f: an expired shell card renews only onto the exact registration it was made for.
         card = core.prepare_shell('fresh-vm', 'echo x')
         with core.transaction() as db:
             db.execute('UPDATE actions SET expires=1 WHERE id=?', (card['id'],))
-        with self.assertRaisesRegex(ValueError, 'only for configured hosts'):
-            core.renew_shell(card['id'])
+        renewed = core.renew_shell(card['id'])
+        self.assertNotEqual(renewed['id'], card['id'])
+        stale = core.prepare_shell('fresh-vm', 'echo y')
+        with core.transaction() as db:
+            db.execute('UPDATE actions SET expires=1 WHERE id IN (?,?)', (stale['id'], renewed['id']))
+            db.execute('UPDATE onboarded_hosts SET created=created+1 WHERE alias=?', ('fresh-vm',))  # re-onboarded
+        for token in (stale['id'], renewed['id']):
+            with self.assertRaisesRegex(ValueError, 'changed or is no longer verified'):
+                core.renew_shell(token)
 
     def test_host_parity_every_managed_host_gate_accepts_a_verified_registration(self):
         # v0.16 host parity (owner principle): no tool limits a host because of how it was added.
@@ -558,8 +565,12 @@ class ExistingToolsTests(Base):
         core._DOCKER_ACCESS.clear()
         with patch.object(core, 'run', return_value={'exit_code': 0, 'output': 'a' * 64}):
             self.assertEqual(core.prepare('fresh-vm', 'a' * 64, 'restart')['host'], 'fresh-vm')  # same container card
-        with self.assertRaisesRegex(ValueError, 'passwordless sudo'):
-            secret_sinks.check_host('fresh-vm')  # technical: a password-sudo host cannot take stdin data under sudo -S
+        # Phase 7 (§5f): password-sudo hosts take secret sinks too, once their sudo password is available.
+        with patch.dict(os.environ, {core.SUDO_DEFAULT_ENV: ''}):
+            with self.assertRaisesRegex(ValueError, 'needs its sudo password'):
+                secret_sinks.check_host('fresh-vm')
+        with patch.dict(os.environ, {core.SUDO_DEFAULT_ENV: 'synthetic-central'}):
+            self.assertEqual(secret_sinks.check_host('fresh-vm'), 'fresh-vm')
         self.assertIsNotNone(container_cleanup)
         ob._set_state('fresh-vm', 'revoking')  # revocation removes every path at once
         self.assertFalse(core.managed_host('fresh-vm'))
@@ -581,6 +592,27 @@ class ExistingToolsTests(Base):
                 self.assertIs(core.docker_needs_sudo('fresh-vm'), needs)  # cached
             self.assertEqual(calls, [core.DOCKER_PROBE], remote)
         core._DOCKER_ACCESS.clear()
+
+    def test_coolify_server_mapping_for_an_onboarded_host_without_configuration(self):
+        # §5f: Coolify-managed onboarded hosts get their server UUID from an exact, unique IP match on the controller.
+        import batch_ops
+        import coolify_ops
+        self.onboard()
+        uuid = "c" * 24
+        with patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': uuid}) as match:
+            servers = batch_ops._CoolifyServers({'paas-x': 'd' * 24})
+            self.assertEqual(servers['fresh-vm'], uuid)
+            self.assertEqual(servers['paas-x'], 'd' * 24)  # configured entries stay
+            self.assertEqual(list(match.call_args.args[0]), ['192.168.40.77'])
+        with patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': 'd' * 24}):
+            self.assertNotIn('fresh-vm', batch_ops._CoolifyServers({'paas-x': 'd' * 24}))  # a configured server is never re-bound
+        with patch.object(coolify_ops, 'onboarded_servers', side_effect=RuntimeError('controller down')):
+            self.assertEqual(dict(batch_ops._CoolifyServers({'paas-x': 'd' * 24}).items()), {'paas-x': 'd' * 24})
+        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.168.40.77'], ['e' * 24, '192.168.40.77']]):
+            self.assertEqual(coolify_ops.onboarded_servers(['192.168.40.77']), {})  # ambiguous: no mapping
+        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.0.2.9']]):
+            with self.assertRaises(RuntimeError):
+                coolify_ops.onboarded_servers(['192.168.40.77'])  # never accept an address that was not asked for
 
     def test_address_choice_follows_the_central_diagnostic_policy(self):
         # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.

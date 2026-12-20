@@ -14,9 +14,68 @@ import core
 import coolify_ops
 import cup_ops
 
-# Stable Coolify server UUIDs per SSH alias (owner configuration coolify.servers).
-# Unknown/recreated servers require review, never an image/name-based guess.
-COOLIFY_SERVERS = dict(core.CONFIG["coolify"]["servers"])
+class _CoolifyServers(dict):
+    """Stable Coolify server UUIDs per SSH alias: owner configuration coolify.servers, plus verified onboarded
+    hosts whose registration address is exactly one Coolify server's IP (host parity, cached 300 s).
+    Configured entries win. Unknown/recreated servers require review, never an image/name-based guess."""
+    TTL = 300
+
+    def __init__(self, configured):
+        super().__init__(configured)
+        self._configured = dict(configured)
+        self._expires = 0.0
+        import threading
+        self._lock = threading.Lock()
+
+    def _refresh(self):
+        with self._lock:
+            if time.time() < self._expires:
+                return
+            import onboarding
+            derived = {}
+            try:
+                regs = {r["alias"]: r["address"] for r in onboarding.registered()
+                        if r["alias"] not in self._configured and core.onboarded_entry(r["alias"]) is not None}
+                if regs:
+                    taken = set(self._configured.values())
+                    by_address = coolify_ops.onboarded_servers(regs.values())
+                    counts = {}
+                    for a in regs.values():
+                        counts[a] = counts.get(a, 0) + 1
+                    derived = {alias: by_address[a] for alias, a in regs.items()
+                               if a in by_address and counts[a] == 1 and by_address[a] not in taken}
+            except Exception:
+                derived = {}  # no evidence, no mapping; configured entries are unaffected
+            dict.clear(self)
+            dict.update(self, {**derived, **self._configured})
+            self._expires = time.time() + self.TTL
+
+    def __getitem__(self, key):
+        self._refresh(); return dict.__getitem__(self, key)
+
+    def __contains__(self, key):
+        self._refresh(); return dict.__contains__(self, key)
+
+    def get(self, key, default=None):
+        self._refresh(); return dict.get(self, key, default)
+
+    def items(self):
+        self._refresh(); return dict.items(self)
+
+    def keys(self):
+        self._refresh(); return dict.keys(self)
+
+    def values(self):
+        self._refresh(); return dict.values(self)
+
+    def __iter__(self):
+        self._refresh(); return dict.__iter__(self)
+
+    def __len__(self):
+        self._refresh(); return dict.__len__(self)
+
+
+COOLIFY_SERVERS = _CoolifyServers(core.CONFIG["coolify"]["servers"])
 MAX_STACKS = 8
 MAX_SELECTION = 32
 MAX_PLAN_BYTES = 128_000
@@ -51,7 +110,7 @@ def _selection(targets):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
             raise ValueError("Each selection must be an exact host/stack UUID pair")
         host, uuid = pair
-        if not isinstance(host, str) or host not in core.HOSTS or host not in COOLIFY_SERVERS:
+        if not isinstance(host, str) or not core.managed_host(host) or host not in COOLIFY_SERVERS:
             raise ValueError("Unknown target host")
         coolify_ops.valid_uuid(uuid)
         if uuid in by_uuid and by_uuid[uuid] != host:

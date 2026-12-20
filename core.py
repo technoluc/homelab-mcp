@@ -156,6 +156,22 @@ def onboarded_entry(host):
     except (ImportError, ValueError, sqlite3.Error, OSError):
         return None
 
+def registration_identity(host):
+    """Digest of a verified onboarded host's approved identity (guest, user, pinned host key); None otherwise.
+    Binds a shell review to exactly that registration, so a renewal never reaches a re-onboarded alias."""
+    if onboarded_entry(host) is None:
+        return None
+    try:
+        import onboarding
+        r=onboarding.registered(host)
+    except (ImportError, ValueError, sqlite3.Error, OSError):
+        return None
+    if r.get('state')!='verified':
+        return None
+    import hashlib
+    material=[r['alias'],r['user'],r['slot'],r['vmid'],r['node'],r['host_key'],r['created']]
+    return hashlib.sha256(json.dumps(material,separators=(',',':'),default=str).encode()).hexdigest()
+
 def ssh_target(host):
     if host in NAS_HOSTS:
         return NAS_HOSTS[host]
@@ -810,6 +826,10 @@ def prepare_shell(host, script, elevate=False, timeout=120, workflow_id=None, st
         if fp:
             db.execute("CREATE TABLE IF NOT EXISTS shell_stream_bindings_v1 (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)")
             db.execute("INSERT INTO shell_stream_bindings_v1 VALUES (?,?)",(token,fp))
+        identity=registration_identity(host)
+        if identity:
+            db.execute(SHELL_IDENTITY_TABLE)
+            db.execute("INSERT INTO shell_host_identity_v1 VALUES (?,?)",(token,identity))
     review={'id':token,'host':host,'script':script,'elevated':bool(elevate),'timeout':timeout,'approval':'Local operator must review and approve using approve.py. Do not include secrets in scripts.'}
     if fp: review.update(stream_review(host,body,fp))
     if host in NAS_HOSTS: review['title']='QNAP · POSIX sh (admin)'
@@ -1565,6 +1585,8 @@ def renewal_record(db,token):
     return {**({'renewed_from':prior[0]} if prior else {}),**({'renewed_to':successor[0]} if successor else {})}
 
 
+SHELL_IDENTITY_TABLE="CREATE TABLE IF NOT EXISTS shell_host_identity_v1 (id TEXT PRIMARY KEY, identity TEXT NOT NULL)"
+
 def renew_shell(token):
     """Prepare one new exact human review, never approve or re-execute.
 
@@ -1578,9 +1600,15 @@ def renew_shell(token):
         row=db.execute('SELECT host,action,container,expires,state,result FROM actions WHERE id=?',(token,)).fetchone()
         if not row or row[1]!='shell': raise ValueError('Original shell review not available')
         host,kind,raw,expires,state,result=row
+        identity=None
         if host not in HOSTS and host not in NAS_HOSTS and host not in PVE_HOSTS:
-            # An onboarding alias may meanwhile name another registration: prepare a new card instead.
-            raise ValueError('Renewal is only for configured hosts; prepare a new shell card')
+            # An onboarding alias may meanwhile name another registration: renew only for the exact registration
+            # the original review was prepared for (v0.16 §5f host parity).
+            identity=registration_identity(host)
+            db.execute(SHELL_IDENTITY_TABLE)
+            bound=db.execute('SELECT identity FROM shell_host_identity_v1 WHERE id=?',(token,)).fetchone()
+            if identity is None or not bound or bound[0]!=identity:
+                raise ValueError('The onboarded host changed or is no longer verified since this review; prepare a new shell card')
         now=int(time.time())
         db.execute('''CREATE TABLE IF NOT EXISTS shell_renewals_v1 (
             original_id TEXT PRIMARY KEY, successor_id TEXT NOT NULL UNIQUE,
@@ -1620,6 +1648,7 @@ def renew_shell(token):
                 db.execute('DELETE FROM approval_tokens WHERE id=?',(token,))
             db.execute('INSERT INTO actions VALUES (?,?,?,?,?,?,?)',(new_id,host,raw,kind,now+600,'pending',''))
             if fp: db.execute('INSERT INTO shell_stream_bindings_v1 VALUES (?,?)',(new_id,fp))
+            if identity: db.execute('INSERT INTO shell_host_identity_v1 VALUES (?,?)',(new_id,identity))
             import action_intent
             action_intent.copy(db,token,new_id)
             db.execute('INSERT INTO shell_renewals_v1 VALUES (?,?,?,?)',(token,new_id,scope,now))

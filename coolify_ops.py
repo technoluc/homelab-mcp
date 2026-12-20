@@ -265,6 +265,36 @@ def execute_update(token,p,*,progress_callback=None,strict_cup=False,before_star
     return failure('Coolify finished, but runtime/image/health verification did not pass before timeout',124)
 
 
+# Host parity (v0.16 §5f): a verified onboarded host that Coolify also manages gets its server UUID without
+# configuration. The controller compares server IPs with the verified registration addresses itself and
+# returns only exact, unique matches; no address leaves the controller and nothing is connected to.
+ONBOARDED_SERVER_MATCH = r'''
+$mcp_want=json_decode('%s',true);
+$mcp_hits=[];
+foreach(\App\Models\Server::query()->orderBy("id")->limit(51)->get() as $s){
+    if(in_array((string)$s->ip,$mcp_want,true)){$mcp_hits[]=[$s->uuid,(string)$s->ip];}
+}
+echo "MCP_JSON:".json_encode($mcp_hits,JSON_THROW_ON_ERROR)."\n";
+'''
+
+
+def onboarded_servers(addresses):
+    """address -> Coolify server UUID for exact, unique IP matches (addresses: verified registration IPv4s)."""
+    import ipaddress
+    want = sorted({str(ipaddress.IPv4Address(a)) for a in addresses})[:32]
+    if not want:
+        return {}
+    rows = php_json(ONBOARDED_SERVER_MATCH % json.dumps(want), timeout=60)
+    if not isinstance(rows, list) or len(rows) > 51:
+        raise RuntimeError("Unexpected Coolify server match")
+    hits = {}
+    for row in rows:
+        if not (isinstance(row, list) and len(row) == 2 and row[1] in want):
+            raise RuntimeError("Invalid Coolify server match")
+        hits.setdefault(row[1], []).append(valid_uuid(row[0]))
+    return {a: u[0] for a, u in hits.items() if len(u) == 1}
+
+
 # Provisioning target discovery (#84). Fixed read-only projection; no model-
 # supplied PHP, credentials, raw Compose, server addresses or environment values.
 PROVISION_TARGETS = r'''

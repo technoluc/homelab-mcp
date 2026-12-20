@@ -99,7 +99,7 @@ def request(method, path, body=None):
 
 
 def target(host, project_uuid=None, environment_uuid=None, destination_uuid=None):
-    if host not in core.HOSTS or host not in COOLIFY_SERVERS:
+    if not core.managed_host(host) or host not in COOLIFY_SERVERS:
         raise ValueError("Host has no confirmed Coolify server mapping")
     for value in (project_uuid, environment_uuid, destination_uuid):
         if value is not None:
