@@ -276,7 +276,7 @@ def control_inventory(kind):
         if uid in seen: raise ValueError("Duplicate Coolify UUID")
         seen.add(uid)
         server_uuid=token(c.get("server_uuid"),True)
-        hosts=[h for h,u in COOLIFY_SERVERS.items() if u==server_uuid and h in core.HOSTS]
+        hosts=[h for h,u in COOLIFY_SERVERS.items() if u==server_uuid and core.managed_host(h)]
         items.append({"id":"coolify:"+kind+":"+uid,"uuid":uid,"name":label(c["name"]),"kind":kind,
                       "host":hosts[0] if len(hosts)==1 else None,"server_uuid":server_uuid,
                       "server_display":label(c["server"]) if c.get("server") else None,

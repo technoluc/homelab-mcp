@@ -44,6 +44,9 @@ SAMPLE_SCRIPT = "touch /tmp/homelab-approval-test"
 # Text corrections reviewed for v0.13.1: key -> (reason, sha256 of the approved new text).
 # Any other text change, or a further edit of these texts, fails until reviewed here.
 TEXT_CHANGES_ALLOWED = {
+    "secret_sink_link": (
+        "v0.16.4 host parity + phase 7: managed hosts (configured or onboarded) with passwordless or password sudo",
+        "ee252528aa942cb8005ef8e3ce30d9a108dc40556deb520722e657baf4a801d5"),
     "list_servers": (
         "v0.16 host parity (owner 20:44): list every managed host, configured and verified onboarded",
         "2e9ecd991c29ce8c7f0b7a9ca06040955349ad62dde24bff1ceca821dfd87842"),

@@ -14,9 +14,104 @@ import core
 import coolify_ops
 import cup_ops
 
-# Stable Coolify server UUIDs per SSH alias (owner configuration coolify.servers).
-# Unknown/recreated servers require review, never an image/name-based guess.
-COOLIFY_SERVERS = dict(core.CONFIG["coolify"]["servers"])
+class _CoolifyServers(dict):
+    """Stable Coolify server UUIDs per SSH alias: owner configuration coolify.servers, plus verified onboarded
+    hosts proven to be the machine Coolify manages: the registration address is exactly one Coolify server's IP
+    and that server presents the registration's pinned host key to the Coolify host. Cached 300 s and dropped at
+    once when a registration is revoked, re-onboarded or moves; mutations call confirm() for a fresh proof.
+    Configured entries win. Unknown/recreated servers require review, never an image/name-based guess."""
+    TTL = 300
+
+    def __init__(self, configured):
+        super().__init__(configured)
+        self._configured = dict(configured)
+        self._expires = 0.0
+        self._state = None
+        import threading
+        self._lock = threading.Lock()
+
+    def _registrations(self):
+        """alias -> (address, host_key, identity) of verified registrations; one registry read, none while onboarding is off."""
+        import onboarding
+        if not onboarding.enabled():
+            return {}
+        return {r["alias"]: (r["address"], r["host_key"], (r["user"], r["slot"], r["vmid"], r["node"], r["created"]))
+                for r in onboarding.registered()
+                if r["state"] == "verified" and r["alias"] not in self._configured
+                and r["alias"] not in core.HOSTS and r["alias"] not in core.NAS_HOSTS and r["alias"] not in core.PVE_HOSTS}
+
+    def _prove(self, regs):
+        """alias -> server UUID for registrations whose address and pinned host key both match one Coolify server."""
+        taken = set(self._configured.values())
+        counts = {}
+        for a, _, _ in regs.values():
+            counts[a] = counts.get(a, 0) + 1
+        by_address = coolify_ops.onboarded_servers(a for a, _, _ in regs.values())
+        proven = {}
+        for alias, (address, host_key, _) in regs.items():
+            hit = by_address.get(address)
+            if not hit or counts[address] != 1 or hit[0] in taken:
+                continue
+            want = " ".join(host_key.split()[:2])
+            if want in coolify_ops.server_host_keys(address, hit[1]):
+                proven[alias] = hit[0]
+        return proven
+
+    def _refresh(self, force=False):
+        with self._lock:
+            try:
+                regs = self._registrations()
+            except Exception:
+                regs = {}
+            state = sorted((k, v[0], v[2]) for k, v in regs.items())
+            if not force and state == self._state and time.time() < self._expires:
+                return
+            try:
+                derived = self._prove(regs) if regs else {}
+            except Exception:
+                derived = {}  # no evidence, no mapping; configured entries are unaffected
+            dict.clear(self)
+            dict.update(self, {**derived, **self._configured})
+            self._state = state
+            self._expires = time.time() + self.TTL
+
+    def confirm(self, host):
+        """Server UUID for host, freshly proven for an onboarded host (call before any Coolify mutation)."""
+        if host in self._configured:
+            return self._configured[host]
+        before = dict.get(self, host)
+        self._refresh(force=True)
+        now = dict.get(self, host)
+        if now is None or (before is not None and before != now):
+            raise ValueError("Coolify server mapping for this onboarded host is not confirmed now (address, host key or registration changed)")
+        return now
+
+    def __getitem__(self, key):
+        self._refresh(); return dict.__getitem__(self, key)
+
+    def __contains__(self, key):
+        self._refresh(); return dict.__contains__(self, key)
+
+    def get(self, key, default=None):
+        self._refresh(); return dict.get(self, key, default)
+
+    def items(self):
+        self._refresh(); return dict.items(self)
+
+    def keys(self):
+        self._refresh(); return dict.keys(self)
+
+    def values(self):
+        self._refresh(); return dict.values(self)
+
+    def __iter__(self):
+        self._refresh(); return dict.__iter__(self)
+
+    def __len__(self):
+        self._refresh(); return dict.__len__(self)
+
+
+COOLIFY_SERVERS = _CoolifyServers(core.CONFIG["coolify"]["servers"])
 MAX_STACKS = 8
 MAX_SELECTION = 32
 MAX_PLAN_BYTES = 128_000
@@ -51,7 +146,7 @@ def _selection(targets):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
             raise ValueError("Each selection must be an exact host/stack UUID pair")
         host, uuid = pair
-        if not isinstance(host, str) or host not in core.HOSTS or host not in COOLIFY_SERVERS:
+        if not isinstance(host, str) or not core.managed_host(host) or host not in COOLIFY_SERVERS:
             raise ValueError("Unknown target host")
         coolify_ops.valid_uuid(uuid)
         if uuid in by_uuid and by_uuid[uuid] != host:
@@ -68,7 +163,7 @@ def _snapshot(host, uuid, record=None, before=None):
     saved = record['saved_images']
     if service.get("uuid") != uuid:
         raise ValueError("Coolify service identity mismatch")
-    if service.get("server_uuid") != COOLIFY_SERVERS[host]:
+    if service.get("server_uuid") != COOLIFY_SERVERS.confirm(host):
         raise ValueError("Coolify server UUID does not match selected host")
     if not re.fullmatch(r"[a-f0-9]{64}", service.get("compose_hash", "")):
         raise ValueError("Missing saved Compose fingerprint")

@@ -99,12 +99,12 @@ def request(method, path, body=None):
 
 
 def target(host, project_uuid=None, environment_uuid=None, destination_uuid=None):
-    if host not in core.HOSTS or host not in COOLIFY_SERVERS:
+    if not core.managed_host(host) or host not in COOLIFY_SERVERS:
         raise ValueError("Host has no confirmed Coolify server mapping")
     for value in (project_uuid, environment_uuid, destination_uuid):
         if value is not None:
             cf.valid_uuid(value)
-    server_uuid = COOLIFY_SERVERS[host]
+    server_uuid = COOLIFY_SERVERS.confirm(host)
     matches = []
     for group in cf.list_provision_targets()["groups"]:
         for s in group["servers"]:

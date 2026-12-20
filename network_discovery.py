@@ -40,9 +40,17 @@ def read(args):
         return "ok",json.loads(p.stdout)
     except ValueError:
         return "failed",None
-out={"neigh_state":"failed","neigh":[],"ts_state":"failed","ts":None}
+out={"neigh_state":"failed","neigh":[],"ts_state":"failed","ts":None,"gw":[]}
+_,routes=read(["ip","-j","route","show","default"])
 state,data=read(["ip","-j","neigh","show"])
 out["neigh_state"]=state
+if state=="ok" and isinstance(data,list) and isinstance(routes,list):
+    # The default gateway's MAC names the L2 segment, so equal CIDRs on different networks stay apart.
+    for r in routes[:4]:
+        if not isinstance(r,dict) or not isinstance(r.get("gateway"),str) or not isinstance(r.get("dev"),str): continue
+        for n in data[:8192]:
+            if isinstance(n,dict) and n.get("dst")==r["gateway"] and n.get("dev")==r["dev"] and isinstance(n.get("lladdr"),str):
+                out["gw"].append([n["lladdr"].lower(),r["dev"]]); break
 if state=="ok" and isinstance(data,list):
     for n in data[:8192]:
         if not isinstance(n,dict): continue
@@ -154,6 +162,11 @@ def parse(data, cidrs):
         if dev and LOCAL_BRIDGE.fullmatch(dev):
             continue
         neigh.append({"ip": ip, "mac": mac, "dev": dev})
+    gateways = []
+    for row in (data.get("gw") if isinstance(data.get("gw"), list) else [])[:4]:
+        if (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str) and MAC.fullmatch(row[0])
+                and row[0] != "00:00:00:00:00:00" and isinstance(row[1], str) and DEVICE.fullmatch(row[1])):
+            gateways.append({"mac": row[0], "dev": row[1]})
     ts = data.get("ts")
     tailscale = None
     if isinstance(ts, dict):
@@ -163,6 +176,7 @@ def parse(data, cidrs):
                      "self": _peer(ts.get("self"), authorised), "peers": peers}
     return {"neigh_state": data.get("neigh_state") if data.get("neigh_state") in STATES else "failed",
             "neigh": neigh,
+            "gateways": gateways,
             "tailscale_state": data.get("ts_state") if data.get("ts_state") in STATES else "failed",
             "tailscale": tailscale}
 
@@ -211,6 +225,34 @@ def _onboarded(host):
     if not host or host in core.HOSTS or host in core.NAS_HOSTS or host in core.PVE_HOSTS:
         return None
     return host if core.onboarded_entry(host) is not None else None
+
+
+def _segments(reads):
+    """observer -> {dev: segment, None: the observer's own default segment}, and segment -> observers.
+    A segment is the default gateway's MAC: hosts behind the same router share it, a cloud VCN with the
+    same CIDR does not. An interface without a default route is its own segment (observer/dev). An
+    observer without gateway data gets a provisional segment of its own ("unknown:<observer>"): its
+    neighbours stay visible, but are never merged with, or linked by address to, a proven segment."""
+    segment_of, observers_of = {}, {}
+    for observer, r in sorted(reads.items()):
+        if not isinstance(r, dict) or "error" in r:
+            continue
+        gws = {g["dev"]: "gw:" + g["mac"] for g in r.get("gateways") or []}
+        mapping = dict(gws)
+        if gws:
+            mapping[None] = sorted(gws.values())[0] if len(set(gws.values())) == 1 else gws[sorted(gws)[0]]
+        for n in r.get("neigh") or []:
+            dev = n.get("dev")
+            if gws and dev not in mapping:
+                mapping[dev] = "if:" + observer + "/" + str(dev)
+        segment_of[observer] = mapping
+        for seg in set(mapping.values()):
+            observers_of.setdefault(seg, set()).add(observer)
+    for observer, mapping in segment_of.items():
+        if not mapping:
+            mapping[None] = "unknown:" + observer
+            observers_of[mapping[None]] = {observer}
+    return segment_of, observers_of
 
 def merge(network, hosts, guests, onboarded_addresses):
     """Fold the reads into topology nodes and edges, each with its management state.
@@ -261,40 +303,60 @@ def merge(network, hosts, guests, onboarded_addresses):
                           "confidence": "api_reported", "source": "tailscale status PrimaryRoutes", "host": host})
     for cidr, authorised in sorted(routed.items()):
         nodes.append({"id": "subnet:" + cidr, "kind": "lan_subnet", "name": cidr, "authorised": authorised})
+    segment_of, observers_of = _segments(reads)
+    # Proven segments first (largest = "lan"); provisional ones last and labelled as such.
+    order = sorted(observers_of, key=lambda g: (g.startswith("unknown:"), -len(observers_of[g]), g))
+    label = {g: ("lan" if i == 0 and not g.startswith("unknown:") else
+                 ("unverified-" if g.startswith("unknown:") else "segment-") + str(i + 1)) for i, g in enumerate(order)}
+    host_segment = {o: segs[None] for o, segs in segment_of.items() if None in segs}
     neighbours = {}
     for observer, r in sorted(reads.items()):
         for n in (r.get("neigh") if isinstance(r, dict) else None) or []:
-            cur = neighbours.get(n["ip"])
+            seg = segment_of[observer].get(n.get("dev"), segment_of[observer].get(None, order[0] if order else None))
+            key = (seg, n["ip"])
+            cur = neighbours.get(key)
             if cur is None:
-                neighbours[n["ip"]] = {"mac": n["mac"], "seen_from": [observer]}
+                neighbours[key] = {"mac": n["mac"], "seen_from": [observer]}
             elif cur["mac"] != n["mac"]:
                 conflicts += 1
             elif observer not in cur["seen_from"] and len(cur["seen_from"]) < MAX_SEEN_FROM:
                 cur["seen_from"].append(observer)
-    for ip, n in sorted(neighbours.items(), key=lambda x: ipaddress.IPv4Address(x[0])):
-        host = by_addr.get(ip) or by_mac.get(n["mac"])
+    for (seg, ip), n in sorted(neighbours.items(), key=lambda x: (order.index(x[0][0]) if x[0][0] in order else 0, ipaddress.IPv4Address(x[0][1]))):
+        named = by_addr.get(ip)
+        # An address names a host only on that host's own segment (same CIDR on another network is someone else).
+        if named and (host_segment.get(named, seg) != seg or seg.startswith("unknown:")):
+            named = None
+        host = named or by_mac.get(n["mac"])
         guest = guests.get(n["mac"])
-        alias = onboarded_addresses.get(ip) or _onboarded(host)
+        alias = (onboarded_addresses.get(ip) if label.get(seg) == "lan" else None) or _onboarded(host)
         management = ("onboarded" if alias else "configured" if host else
                       guest[2] if guest and guest[2] in counts else "discovered")
         counts[management] += 1
-        nid = "lan:" + ip
+        seg_label = label.get(seg, "lan")
+        nid = "lan:" + ip if seg_label == "lan" else "lan:" + seg_label + ":" + ip
         nodes.append({"id": nid, "kind": "lan_neighbour", "name": guest[1] if guest else host, "host": host,
                       "onboarded_alias": alias, "address": ip, "mac": n["mac"], "seen_from": n["seen_from"],
+                      "segment": seg_label, "segment_proven": not seg.startswith("unknown:"),
                       "guest": guest[0] if guest else None, "management": management})
         if host:
             edges.append({"from": nid, "to": "host:" + host, "kind": "lan_identity",
-                          "confidence": "address_match" if by_addr.get(ip) == host else "mac_match",
+                          "confidence": "address_match" if named == host else "mac_match",
                           "source": "ip neigh", "host": host})
         if guest:
             edges.append({"from": nid, "to": guest[0], "kind": "lan_guest_identity", "confidence": "mac_match",
                           "source": "ip neigh + pve guest config hwaddr", "host": host})
+    segments = [{"id": label[g], "observers": sorted(observers_of[g]),
+                 "basis": "default_gateway_mac" if g.startswith("gw:") else
+                 "unknown_gateway_provisional" if g.startswith("unknown:") else "observer_interface"} for g in order]
     summary = {"status": network.get("status", "not_configured"),
                "hosts_read": sum(1 for r in reads.values() if "error" not in r),
                "hosts_failed": sum(1 for r in reads.values() if "error" in r),
                "tailscale_observers": sum(1 for r in reads.values() if isinstance(r, dict) and r.get("tailscale")),
                "magic_dns": magic, "tailscale_peers": len(peers), "lan_neighbours": len(neighbours),
                "subnet_routes": len(routed), "address_mac_conflicts": conflicts, "management": counts,
-               "note": "Seen in Tailscale status or ARP/neighbour tables of configured hosts, inside authorised subnets only. "
+               "segments": segments,
+               "note": "Seen in Tailscale status or ARP/neighbour tables of managed hosts, inside authorised subnets only; "
+                       "neighbours are grouped per network segment (default gateway MAC), so equal subnets on different networks do not mix; an observer without gateway data has a provisional segment (unverified-N): "
+                       "its neighbours are listed but only linked to hosts by MAC, never by address. "
                        "discovered = neither configured nor onboarded; no access, identity or reachability implied."}
     return nodes, edges, summary

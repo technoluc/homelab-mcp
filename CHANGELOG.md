@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.4
+
+Host parity work packages and network segments (owner assignment of 2026-12-20). No tool name, input schema, annotation, risk class or approval route changed.
+
+- Network discovery: neighbours are grouped per network segment (identified by the default gateway's MAC), so the same private subnet at home and at a cloud provider no longer produces IP/MAC conflicts. The primary segment keeps `lan:<ip>` ids; other segments use `lan:segment-N:<ip>`; the summary lists the segments. An observer without gateway data gets a provisional segment (`unverified-N`, `segment_proven: false`): its neighbours stay listed but are never merged with a proven segment or linked to a host by address.
+- Coolify server mapping for verified onboarded hosts, on proven identity: the server's IP is the registration address and it presents the pinned host key to the Coolify host. Re-proven before every Coolify mutation; dropped at once on revocation, re-onboarding or an address change. Configured mappings win.
+- Arcane agent mapping for verified onboarded hosts: an agent maps when it reports a container ID that the host's own `docker ps` lists. Configured agents win.
+- Shell card renewal for onboarded hosts, bound to the registration the card was reviewed for.
+- Secret sinks (phase 7) on password-sudo hosts, configured or onboarded: the password unlocks sudo first and never shares a stream with the secret. Sinks stay off until `HOMELAB_SECRET_SINKS` is set.
+
 ## 0.16.3
 
 Hotfix from the live acceptance of 0.16.2 on the test VM. No tool name, schema, description, risk class or approval route changed.

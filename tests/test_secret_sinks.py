@@ -122,6 +122,39 @@ class WriterScriptTests(unittest.TestCase):
         self.assertEqual(probe('l'), b'REFUSED_TARGET')
 
 
+class PasswordSudoWrapperTests(unittest.TestCase):
+    """Phase 7: on password-sudo hosts only the first stdin line reaches sudo -S; the secret goes to the writer."""
+
+    def run_wrapper(self, password, payload=b'synthetic-secret-line\n'):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sudo = d / 'sudo'
+        sudo.write_text('#!/bin/sh\nm="$MARK"\n'
+                        'if [ "$1" = -k ]; then IFS= read -r pw; { printf "%s\\n" "$pw"; cat; } > "$m.seen"; '
+                        '[ "$pw" = right ] && touch "$m" && exit 0; exit 1; fi\n'
+                        'if [ "$1" = -n ] && [ "$2" = true ]; then [ -e "$m" ]; exit $?; fi\n'
+                        'if [ "$1" = -n ] && [ "$2" = -- ]; then shift 2; [ -e "$m" ] || exit 1; exec "$@"; fi\nexit 2\n')
+        sudo.chmod(0o700)
+        out = d / 'written'
+        env = {**os.environ, 'PATH': str(d) + os.pathsep + os.environ['PATH'], 'MARK': str(d / 'mark')}
+        writer = 'cat > "$1"; echo STORED_VERIFIED'
+        p = subprocess.run(['sh', '-c', ss.PASSWORD_SUDO_WRAPPER, writer, str(out)],
+                           input=password + b'\n' + payload, capture_output=True, timeout=10, env=env)
+        seen = (d / 'mark.seen').read_bytes() if (d / 'mark.seen').exists() else b''
+        return p, out, seen
+
+    def test_secret_reaches_only_the_writer(self):
+        p, out, seen = self.run_wrapper(b'right')
+        self.assertEqual(p.stdout.decode().split()[-1], 'STORED_VERIFIED')
+        self.assertEqual(out.read_bytes(), b'synthetic-secret-line\n')
+        self.assertEqual(seen, b'right\n')  # sudo -S saw the password line and nothing else
+
+    def test_wrong_password_never_reads_the_secret(self):
+        p, out, seen = self.run_wrapper(b'wrong')
+        self.assertEqual(p.stdout.decode().split()[-1], 'REFUSED_SUDO')
+        self.assertFalse(out.exists())
+        self.assertNotIn(b'synthetic-secret-line', seen)
+
+
 class PolicyTests(unittest.TestCase):
     def test_disabled_by_default_and_only_builtin_kinds(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -201,6 +234,20 @@ class DeliveryTests(unittest.TestCase):
                        ('S' * 32, 'host_credstore', 'node-b', 'svc.token', 0, 1000, 'writing'))
         s = ss.lookup('S' * 32)
         self.assertEqual((s['state'], s['outcome']), ('failed', 'outcome_unknown'))
+
+    def test_password_sudo_host_uses_the_wrapper_not_sudo_s_on_the_data(self):
+        calls = []
+        def record(host, args, *, elevate=False, timeout=30, input_data=None, **kw):
+            calls.append((list(args), elevate, input_data))
+            return {'exit_code': 0, 'output': 'STORED_VERIFIED\n'}
+        with patch.object(core, 'password_sudo_host', return_value=True), patch.object(core, 'sudo_secret_ok', return_value=True), \
+                patch.object(core, 'sudo_password', return_value='synthetic-pw'), patch.object(core, 'run', side_effect=record):
+            self.assertEqual(ss.deliver('host_credstore', 'node-b', 'svc.token', VALUE, 'new'), 'stored_verified')
+        args, elevate, data = calls[0]
+        self.assertFalse(elevate)  # sudo happens inside the wrapper, password on its first stdin line only
+        self.assertEqual(args[:4], ['sh', '-c', ss.PASSWORD_SUDO_WRAPPER, ss.WRITE_SCRIPT])
+        self.assertEqual(data, b'synthetic-pw\n' + DIGEST + b'\n' + VALUE)
+        self.assertNotIn('synthetic-pw', ' '.join(args))
 
     def test_deliver_refuses_bad_value_without_running(self):
         for value, expect in (('text', 'new'), (b'', 'new'), (b'x' * (ss.MAX_VALUE * 4 + 1), 'new'), (b'v', 'maybe')):
