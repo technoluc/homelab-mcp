@@ -316,8 +316,12 @@ class IntentCardTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(Exception, "diagnostic_exec"):
                         await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h"})
                     self.assertEqual(core.recent_jobs(), [])
-                    intent = {"purpose": "Schijfruimte /data controleren", "expected_impact": "read_only", "reversibility": "reversible"}
-                    result = await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h /data", "intent": intent})
+                    # 0.16.2 redirect: a line the read-only profile covers gets readonly_exec back, no card, nothing ran.
+                    with self.assertRaisesRegex(Exception, "readonly_exec"):
+                        await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h /data"})
+                    self.assertEqual(core.recent_jobs(), [])
+                    intent = {"purpose": "Testbestand aanmaken", "expected_impact": "read_only", "reversibility": "reversible"}
+                    result = await client.call_tool("sudo_exec", {"host": "node-a", "script": "touch /tmp/homelab-approval-test", "intent": intent})
                     action = result.structured_content
                     self.assertEqual(action["risk"], "high / arbitrary shell")
                     basis = action["review_basis"]
@@ -330,7 +334,7 @@ class IntentCardTests(unittest.IsolatedAsyncioTestCase):
                     reopened = await client.call_tool("approval_card", {"action_id": action["id"]})
                     self.assertEqual(reopened.structured_content["review_basis"]["ai_expectation"]["purpose"], intent["purpose"])
                     with self.assertRaisesRegex(Exception, "geheime"):
-                        await client.call_tool("ssh_exec", {"host": "node-a", "script": "id -u", "intent": {"purpose": "password=hunter2"}})
+                        await client.call_tool("ssh_exec", {"host": "node-a", "script": "touch /tmp/homelab-approval-test", "intent": {"purpose": "password=hunter2"}})
                     self.assertEqual([j["id"] for j in core.recent_jobs()], [action["id"]])
 
 

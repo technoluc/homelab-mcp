@@ -313,7 +313,7 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("human approval", text)
                 # Result fields named in prompts must be real fields of a preparation result.
                 async with self.client("codex-mcp-client") as client:
-                    prepared = (await client.call_tool("ssh_exec", {"host": "node-a", "script": "true"})).structured_content
+                    prepared = (await client.call_tool("ssh_exec", {"host": "node-a", "script": "touch /tmp/homelab-approval-test"})).structured_content
                     inventory = next(t for t in await client.list_tools() if t.name == "infra_inventory")
                 self.assertTrue({"approval_url", "report_default"} <= set(prepared))
                 self.assertIn("cup_updates", inventory.inputSchema["properties"]["section"]["enum"])
