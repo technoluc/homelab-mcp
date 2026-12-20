@@ -1,3 +1,4 @@
+import batch_ops
 import tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,7 +15,7 @@ class V05Tests(unittest.TestCase):
         uuid='fuv25d6wvhc9xmsd7x7t452x'
         old={'name':'/ether-'+uuid,'id':'a'*64,'image_id':'sha256:old','tag':'ether:latest','state':'running','health':'healthy'}
         new=dict(old,id='b'*64,image_id='sha256:new')
-        svc={'uuid':uuid,'name':'Ether','server':'home','server_uuid':'serveruuid123','compose_hash':'a'*64,'applications':['ether'],'databases':[]}
+        svc={'uuid':uuid,'name':'Ether','server':'home','server_uuid':batch_ops.COOLIFY_SERVERS['paas-2'],'compose_hash':'a'*64,'applications':['ether'],'databases':[]}
         return uuid,svc,old,new
     def test_prepare_only(self):
         u,s,o,n=self.sample()
