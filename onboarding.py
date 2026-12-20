@@ -15,11 +15,11 @@ one guest, alias, address, user and pinned host key:
 * revoke (own card): remove the tagged key line through the guest agent and
   delete the registry entry and its pinned key, also when the guest is gone.
 
-Registered hosts get no sudo (v0.16: unless the owner sets HOMELAB_ONBOARDED_SUDO=password, then the
-central sudo password, through a card or the fixed read-only profile) and are not merged into the configured host set:
-the configuration file always wins and a conflicting alias, address or guest
-is refused. They are reachable only through fixed read-only checks here.
-Widening that is a policy decision (see docs/design/v0.14-autonomous-infrastructure.md).
+v0.16 host parity (owner principle): a verified registration is a managed host like any configured one.
+Every tool works on it with the account's real rights (Docker when the account has access, sudo with the
+central sudo password unless HOMELAB_ONBOARDED_SUDO=off); approval follows risk exactly as on configured
+hosts. The configuration file always wins and a conflicting alias, address or guest is refused
+(docs/design/v0.16-host-parity.md).
 Guest-reported data (address, host key) is untrusted on its own; the nonce
 proof over strict-host-key SSH is what binds the registration.
 """
@@ -345,8 +345,7 @@ def review(action_id, plan):
              'Installeert de publieke MCP-sleutel via de guest agent (root in de gast).')
     impact = ('Nieuwe SSH-toegang van de MCP-server tot deze gast als ' + plan['user'] + '; intrekbaar met een eigen kaart. '
               + _server_sudo_sentence()
-              + ('De sleutel krijgt wel de rechten van dit account (' + ', '.join(privileged(t)) + '), ook voor een latere '
-                 'kaartplichtige ssh_exec. ' if privileged(t) else '')
+              + ('Rechten van dit account die de server dan gebruikt: ' + ', '.join(privileged(t)) + '. ' if privileged(t) else '')
               + 'Controleer de vingerafdruk op de Proxmox-console als je twijfelt.')
     return {'id': action_id, 'host': t['node'], 'action': KIND, 'title': title, 'script': scope, 'impact': impact,
             'operation': 'onboard', 'target': {**{k: v for k, v in t.items() if k not in ('host_key', 'instance')}, 'alias': plan['alias'],
@@ -361,10 +360,9 @@ def _server_sudo():
 
 
 def _server_sudo_sentence():
-    if _server_sudo():
-        return ('De server kan hier sudo gebruiken met het centrale sudo-wachtwoord, alleen via een eigen kaart of het vaste '
-                'read-only profiel; nooit Docker. ')
-    return 'De server gebruikt op geregistreerde hosts zelf geen sudo of Docker. '
+    return ('Daarna is dit een beheerde host zoals elke geconfigureerde host: de server gebruikt de rechten van dit account, '
+            'ook Docker als het account toegang heeft' + (', en sudo met het centrale sudo-wachtwoord' if _server_sudo() else '; sudo staat uit')
+            + '. Veilige diagnostiek zonder kaart, risicovolle acties met een kaart. ')
 
 
 def privileged(target):
@@ -384,10 +382,8 @@ def risk(action):
     if action.get('operation') == 'revoke':
         return 'security / revoke MCP SSH access to one guest'
     groups = privileged(action.get('target') or {})
-    if groups:
-        return ('security / new MCP SSH access to one guest (account groups: ' + ', '.join(groups) + '; '
-                + ('server sudo with the central password, per card)' if _server_sudo() else 'server uses no sudo)'))
-    return 'security / new MCP SSH access to one guest (' + ('server sudo with the central password, per card)' if _server_sudo() else 'no sudo)')
+    rights = ('account groups: ' + ', '.join(groups) + '; ' if groups else '') + ('sudo with the central password' if _server_sudo() else 'sudo off')
+    return 'security / new MCP SSH access to one guest (managed host like a configured one; ' + rights + ')'
 
 
 def _insert(kind, host, plan):
@@ -575,7 +571,7 @@ def _install_and_verify(action_id, plan, resolved, key, tag, entry, details, res
                              'het tagvoorvoegsel homelab-mcp-onboard via de Proxmox-console.', 'revoked_during_install')
         pg.bind((t['slot'], t['vmid']), 'onboarded:' + plan['alias'], t['instance'], fingerprint(t['host_key'].split()[1]))
         _sync_known_hosts()
-        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (' + ('sudo alleen via kaart of het read-only profiel' if _server_sudo() else 'de server gebruikt geen sudo') + ').', 'verified')
+        return result(0, 'Gast geregistreerd als ' + plan['alias'] + '; SSH met vastgepinde hostsleutel bevestigt de identiteit (' + ('beheerde host zoals een geconfigureerde host' if _server_sudo() else 'beheerde host; sudo staat uit') + ').', 'verified')
     _set_state(plan['alias'], 'unverified', only_from='pending', tag=tag)
     details['tag_installed'] = True
     return result(1, 'Sleutel geïnstalleerd, maar identiteit over SSH niet bevestigd. De registratie is onbruikbaar en '
@@ -713,7 +709,7 @@ def listing():
     for r in registered():
         state = effective_state(r)
         row = {**{k: r[k] for k in ('alias', 'address', 'user', 'slot', 'vmid', 'node', 'name', 'created')},
-               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'none', 'server_sudo': core.sudo_secret_source(r['alias']) if _server_sudo() and state == 'verified' else 'none',
+               'state': state, 'fingerprint': fingerprint(r['host_key'].split()[1]), 'sudo': 'password' if _server_sudo() else 'none', 'server_sudo': core.sudo_secret_source(r['alias']) if _server_sudo() and state == 'verified' else 'none',
                'usable': state == 'verified'}
         if state in ('unverified', 'revoking'):
             row['next'] = 'prepare_host_offboarding'

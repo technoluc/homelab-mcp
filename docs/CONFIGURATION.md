@@ -26,10 +26,10 @@ switches and secrets (`PVE_CLUSTER_*`, `ARCANE_INVENTORY_*`, `COOLIFY_API_*`,
 Central sudo password (0.16.0): `HOMELAB_SUDO_PASSWORD_DEFAULT` is used for every
 password-sudo host without its own `SUDO_PASSWORD_<ALIAS>`. Enter it with
 `coolify_app_secret_link` (never in chat) and pass it through compose like the
-other secrets. Onboarded hosts use it only when `HOMELAB_ONBOARDED_SUDO=password`
-(default off); then sudo follows the same rules as on configured hosts: every
-`sudo_exec`/elevated `ssh_exec` is a card, only the fixed read-only profile may
-elevate without one, and Docker stays refused. Every `SUDO_PASSWORD_*` value and
+other secrets. Verified onboarded hosts are password-sudo hosts and use it too
+(0.16.2 host parity; `HOMELAB_ONBOARDED_SUDO=off` opts out); sudo follows the same
+rules as on configured hosts: every `sudo_exec`/elevated `ssh_exec` is a card and the
+fixed read-only profile may elevate without one. Every `SUDO_PASSWORD_*` value and
 the default are redacted from outputs and logs.
 
 Network discovery (0.16.0): `infra_refresh` also runs two fixed reads on each
@@ -117,17 +117,20 @@ everyday account such as your own login user is allowed) and `runuser`
 and cannot be onboarded). `HOMELAB_QGA_TARGETS=none` or `tag:<name>` also narrows which
 guests can be onboarded, and the guest needs an SMBIOS UUID in its hypervisor
 configuration (its instance identity is bound at approval). Registered hosts
-live in the data volume with their own `known_hosts`; the server never uses
-sudo or Docker on them (`sudo: none` in the registry means exactly that). The
-installed key line is `restrict`ed but still runs as that account, so before the
-card the server reads the account's groups inside the guest and the card names
-any of `sudo`, `wheel`, `admin` or `docker` (sudo rules outside groups are not
-read); a later `ssh_exec` card runs with those rights. A guest whose account
+live in the data volume with their own `known_hosts`. Host parity (0.16.2): once
+verified, a registered host is a managed host like any configured one, for every
+tool (Docker, container actions, transfers, routines, node diagnostics, workflows,
+infrastructure snapshot and widgets), with the account's real rights: Docker
+directly when the account is in the `docker` group, otherwise through sudo with the
+central password; approval follows risk exactly as on configured hosts. The
+installed key line is `restrict`ed but runs as that account, so before the card the
+server reads the account's groups inside the guest and the card names any of
+`sudo`, `wheel`, `admin` or `docker` (sudo rules outside groups are not read).
+Remaining differences are technical only: secret sinks need passwordless sudo, and an
+expired shell card for an alias is never renewed (prepare a new one). A guest whose account
 already holds the server key without the onboarding tag is refused: that key
-would bypass `restrict` and could not be revoked by offboarding. Once verified, the alias is an SSH host for the existing read tools
-(`server_status`, `ssh_check`, `system_health`, `readonly_exec_command` without
-elevate, the `ssh_exec` card) and a target for `network_diagnose`, `http_probe`
-and `tls_check`, without editing this file or redeploying. `onboarded_host_check`
+would bypass `restrict` and could not be revoked by offboarding. Once verified, the alias
+works in every tool that takes a host, without editing this file or redeploying. `onboarded_host_check`
 follows an address change only when the instance identity is still verified
 and SSH at the new address proves the pinned key. A revocation removes local use
 at once; if removal inside the guest is not confirmed the row stays `revoking`
@@ -136,7 +139,7 @@ until a new card finishes it. Names, addresses and guests in this file always wi
 Secret sinks (`secret_sink_link`) are built-in templates enabled centrally with
 `HOMELAB_SECRET_SINKS` (comma list; empty, the default, disables them). The only
 template is `host_credstore`: one file `/etc/credstore/<name>` (root, 0600, for
-systemd `LoadCredential=`) on a configured managed host with passwordless sudo,
+systemd `LoadCredential=`) on a managed host with passwordless sudo,
 never the NAS or a hypervisor. There is no per-host, per-secret or per-service
 setting. The owner types the value on the Authentik-protected web page
 (`WEB_APPROVALS_ENABLED=true`); it travels on stdin to a fixed program that

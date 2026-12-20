@@ -166,7 +166,7 @@ def request(source_id,kind,request_key):
             if stored_kind!=kind or body.get('source_backup_id')!=source_id or backup.digest(body)!=fp:
                 raise ValueError('Request key already bound to another immutable scope')
             return {'id':token,'state':state,'authorization':evidence(body),'existing':True}
-        body=scope(db,source_id,kind,core.HOSTS)
+        body=scope(db,source_id,kind,core.managed_hosts())
         token=secrets.token_urlsafe(24)
         db.execute('INSERT INTO actions VALUES (?,?,?,?,?,?,?)',(token,body['host'],json.dumps(body),kind,int(time.time())+body['queue_seconds'],'queued',''))
         db.execute('INSERT INTO routine_requests_v1 VALUES (?,?,?,?)',(request_key,token,backup.digest(body),json.dumps(evidence(body))))
@@ -180,7 +180,7 @@ def execute(token,host,raw,kind):
         body=json.loads(raw)
         with core.transaction() as db:
             row=db.execute('SELECT scope_digest FROM routine_requests_v1 WHERE action_id=?',(token,)).fetchone()
-            current=scope(db,body['source_backup_id'],kind,core.HOSTS)
+            current=scope(db,body['source_backup_id'],kind,core.managed_hosts())
         if not row or row[0]!=backup.digest(body) or body!=current or host!=body['host']:
             raise ValueError('scope changed')
     except (ValueError,TypeError,KeyError):

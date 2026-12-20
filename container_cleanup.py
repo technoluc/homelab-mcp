@@ -51,7 +51,7 @@ def review(action_id, plan):
 
 
 def prepare(host, container):
-    if host not in core.HOSTS:
+    if not core.managed_host(host):
         raise ValueError("Onbekende host")
     core.container_id(container)
     target = observe(host, container)

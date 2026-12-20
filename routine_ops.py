@@ -205,7 +205,7 @@ def request_backup(host,volume,request_key):
             if kind!=ACTION or oldhost!=host or body.get('volume')!=volume or digest(body)!=fp:
                 raise ValueError('Request key already bound to another immutable scope')
             return {'id':token,'state':state,'authorization':evidence(body),'existing':True}
-        body=scope(host,volume,core.HOSTS)
+        body=scope(host,volume,core.managed_hosts())
         token=secrets.token_urlsafe(24)
         expires=int(time.time())+body['queue_seconds']
         db.execute('INSERT INTO actions VALUES (?,?,?,?,?,?,?)',(token,host,json.dumps(body),ACTION,expires,'queued',''))
@@ -226,7 +226,7 @@ def execute_backup(token,host,raw):
         body=json.loads(raw)
         with core.transaction() as db:
             row=db.execute('SELECT scope_digest FROM routine_requests_v1 WHERE action_id=?',(token,)).fetchone()
-        if not row or row[0]!=digest(body) or scope(host,body['volume'],core.HOSTS)!=body:
+        if not row or row[0]!=digest(body) or scope(host,body["volume"],core.managed_hosts())!=body:
             raise ValueError('scope changed')
     except (ValueError,TypeError,KeyError):
         return {'exit_code':125,'output':'Owner policy unavailable or changed; no remote command started.','outcome':'policy_not_confirmed_before_execution'}

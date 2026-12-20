@@ -24,7 +24,8 @@ MAX_SEEN_FROM = 4
 # Runs on a configured host with `python3 -I`. Only the projected fields leave the host:
 # no user or login data, no node keys, no public endpoints and no tailnet name.
 PROBE = r'''
-import ipaddress,json,subprocess,sys
+import ipaddress,json,re,subprocess,sys
+local=re.compile(sys.argv[2])
 nets=[ipaddress.ip_network(c) for c in json.loads(sys.argv[1])]
 def read(args):
     try:
@@ -51,6 +52,7 @@ if state=="ok" and isinstance(data,list):
         try: a=ipaddress.ip_address(ip)
         except ValueError: continue
         if a.version!=4 or not any(a in x for x in nets): continue
+        if isinstance(n.get("dev"),str) and local.fullmatch(n["dev"]): continue
         out["neigh"].append([ip,mac.lower(),n.get("dev") if isinstance(n.get("dev"),str) else None])
         if len(out["neigh"])>=512: break
 state,data=read(["tailscale","status","--json"])
@@ -79,6 +81,9 @@ HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 OS_NAME = re.compile(r"[A-Za-z0-9]{1,16}")
 DEVICE = re.compile(r"[A-Za-z0-9._@-]{1,15}")
 MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
+# Host-local container and overlay bridges: their neighbours are containers on that host, not LAN devices
+# (Docker reuses the same 172.x addresses on every host, which looked like IP/MAC conflicts).
+LOCAL_BRIDGE = re.compile(r"(?:docker\d*|docker_gwbridge|br-[0-9a-f]{12}|veth.*|cni\d*|flannel.*|cali.*|vxlan.*|tailscale\d*|lo)")
 BACKENDS = {"Running", "Stopped", "Starting", "NeedsLogin", "NeedsMachineAuth", "NoState"}
 STATES = {"ok", "absent", "failed"}
 PRIVATE_ROUTES = tuple(ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
@@ -145,7 +150,10 @@ def parse(data, cidrs):
         mac = row[1] if isinstance(row[1], str) and MAC.fullmatch(row[1]) and row[1] != "00:00:00:00:00:00" else None
         if not ip or not mac or not any(ipaddress.IPv4Address(ip) in a for a in authorised):
             continue
-        neigh.append({"ip": ip, "mac": mac, "dev": row[2] if isinstance(row[2], str) and DEVICE.fullmatch(row[2]) else None})
+        dev = row[2] if isinstance(row[2], str) and DEVICE.fullmatch(row[2]) else None
+        if dev and LOCAL_BRIDGE.fullmatch(dev):
+            continue
+        neigh.append({"ip": ip, "mac": mac, "dev": dev})
     ts = data.get("ts")
     tailscale = None
     if isinstance(ts, dict):
@@ -160,7 +168,7 @@ def parse(data, cidrs):
 
 
 def read(host, cidrs):
-    r = core.run(host, ["python3", "-I", "-c", PROBE, json.dumps(cidrs)], timeout=20)
+    r = core.run(host, ["python3", "-I", "-c", PROBE, json.dumps(cidrs), LOCAL_BRIDGE.pattern], timeout=20)
     if diagnostics.status_of(r) != "ok":
         raise RuntimeError("network read unavailable")
     return parse(json.loads(r["output"]), cidrs)
@@ -174,7 +182,7 @@ def collect(hosts):
         cidrs, _ = diagnostics.policy()
     except Exception:
         return {"status": "unknown", "reason": "policy_invalid", "reads": {}}
-    selected = sorted(h for h in hosts if h in core.HOSTS)[:MAX_HOSTS]
+    selected = sorted(h for h in hosts if core.managed_host(h))[:MAX_HOSTS]
     if not selected:
         return {"status": "not_configured", "reads": {}}
 
@@ -228,7 +236,8 @@ def merge(network, hosts, guests, onboarded_addresses):
     for key, p in sorted(peers.items()):
         host = p["self_of"] or next((by_addr[i] for i in p["ips"] if i in by_addr), None)
         alias = next((onboarded_addresses[x] for x in [p.get("dns_name"), *p["ips"]] if x and x in onboarded_addresses), None)
-        management = "configured" if host else "onboarded" if alias else "discovered"
+        management = ("onboarded" if alias or (host and host not in core.HOSTS) else
+                      "configured" if host else "discovered")
         counts[management] += 1
         nid = "tailscale:" + key
         short = (p.get("dns_name") or "").split(".")[0] or p.get("hostname")
@@ -260,7 +269,7 @@ def merge(network, hosts, guests, onboarded_addresses):
         host = by_addr.get(ip) or by_mac.get(n["mac"])
         guest = guests.get(n["mac"])
         alias = onboarded_addresses.get(ip)
-        management = ("configured" if host else "onboarded" if alias else
+        management = ("onboarded" if alias or (host and host not in core.HOSTS) else "configured" if host else
                       guest[2] if guest and guest[2] in counts else "discovered")
         counts[management] += 1
         nid = "lan:" + ip

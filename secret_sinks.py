@@ -132,12 +132,12 @@ def check_sink(sink):
 
 
 def check_host(host):
-    """Only configured managed hosts with configured sudo. Never NAS or hypervisors."""
-    if not isinstance(host, str) or host not in core.HOSTS:
+    """Managed hosts (configured or verified onboarded) with passwordless sudo. Never NAS or hypervisors."""
+    if not isinstance(host, str) or not core.managed_host(host):
         raise ValueError('Unknown host')
     if host in core.NAS_HOSTS or host in core.PVE_HOSTS:
         raise ValueError('Secret sinks target managed hosts only')
-    if core.CONFIG['hosts'][host].get('sudo') != 'nopasswd':
+    if core.password_sudo_host(host) or (host in core.HOSTS and core.CONFIG['hosts'][host].get('sudo') != 'nopasswd'):
         raise ValueError('Host needs configured passwordless sudo for a root-owned sink (password sudo could read the value as a password attempt)')
     return host
 

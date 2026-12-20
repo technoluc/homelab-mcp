@@ -70,7 +70,7 @@ print(json.dumps(out,separators=(",",":")))
 
 def route_probe(host,address,port=8006):
     try:
-        if host not in core.HOSTS: return {"status":"unknown","reason":"origin_not_configured"}
+        if not core.managed_host(host): return {"status":"unknown","reason":"origin_not_configured"}
         r=diagnostics.network_diagnose(host,address,port)
         status=r.get("status")
         if status not in STATES: status="unknown"
@@ -88,7 +88,7 @@ def route_probe(host,address,port=8006):
 
 def virtualization(host):
     try:
-        if host not in core.HOSTS: return {"status":"unknown","kind":None}
+        if not core.managed_host(host): return {"status":"unknown","kind":None}
         r=core.run(host,["systemd-detect-virt"],timeout=8)
         kind=r.get("output","").strip()
         if not r.get("truncated") and ((r.get("exit_code")==0 and kind in VIRT-{"none"}) or

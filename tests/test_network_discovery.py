@@ -35,12 +35,13 @@ class ProbeTests(unittest.TestCase):
                     f.write("#!/bin/sh\ncat <<'EOF'\n" + json.dumps(payload) + "\nEOF\n")
                 os.chmod(path, stat.S_IRWXU)
             env = {**os.environ, "PATH": d + os.pathsep + os.environ.get("PATH", "")}
-            out = subprocess.run([sys.executable, "-I", "-c", n.PROBE, json.dumps(CIDRS)],
+            out = subprocess.run([sys.executable, "-I", "-c", n.PROBE, json.dumps(CIDRS), n.LOCAL_BRIDGE.pattern],
                                  capture_output=True, text=True, env=env, timeout=30, check=True).stdout
         return json.loads(out)
 
     def test_probe_projects_only_needed_fields(self):
         neigh = [{"dst": "192.0.2.10", "dev": "eth0", "lladdr": "02:00:00:00:00:0A", "state": ["REACHABLE"]},
+                 {"dst": "192.0.2.15", "dev": "docker0", "lladdr": MAC_OTHER, "state": ["REACHABLE"]},
                  {"dst": "192.0.2.11", "dev": "eth0", "state": ["FAILED"]},
                  {"dst": "203.0.113.5", "dev": "eth0", "lladdr": MAC_OTHER, "state": ["STALE"]},
                  {"dst": "2001:db8::1", "dev": "eth0", "lladdr": MAC_OTHER, "state": ["STALE"]}]
@@ -67,7 +68,7 @@ class ProbeTests(unittest.TestCase):
                 f.write("#!/bin/sh\necho '[]'\n")
             os.chmod(path, stat.S_IRWXU)
             env = {**os.environ, "PATH": d}
-            out = json.loads(subprocess.run([sys.executable, "-I", "-c", n.PROBE, json.dumps(CIDRS)],
+            out = json.loads(subprocess.run([sys.executable, "-I", "-c", n.PROBE, json.dumps(CIDRS), n.LOCAL_BRIDGE.pattern],
                                             capture_output=True, text=True, env=env, timeout=30, check=True).stdout)
         self.assertEqual(out["ts_state"], "absent")
         self.assertIsNone(out["ts"])
@@ -93,6 +94,13 @@ class ParseTests(unittest.TestCase):
                                                      {"cidr": "100.64.0.0/24", "authorised": False}])
         self.assertEqual((peers[1]["hostname"], peers[1]["dns_name"], peers[1]["os"], peers[1]["online"]),
                          (None, None, None, False))
+
+    def test_container_bridge_neighbours_are_not_lan_devices(self):
+        rows = [["192.0.2.10", MAC_OTHER, dev] for dev in ("docker0", "br-0123456789ab", "veth1a2b3c", "docker_gwbridge", "cni0")]
+        rows.append(["192.0.2.11", MAC_OTHER, "eth0"])
+        rows.append(["192.0.2.12", MAC_OTHER, "br0"])  # a real LAN bridge stays
+        out = n.parse(probe_output(neigh=rows), CIDRS)
+        self.assertEqual([x["ip"] for x in out["neigh"]], ["192.0.2.11", "192.0.2.12"])
 
     def test_invalid_projection(self):
         with self.assertRaises(ValueError):

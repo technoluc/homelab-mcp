@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.16.2
+
+Host parity (owner principle and approval of 2026-12-19): a verified onboarded host is a managed host like a configured one. No tool name, input schema, annotation, risk class or approval route changed; three reviewed tool descriptions (list_servers, ssh_exec, sudo_exec).
+
+- Every tool decides "may I use this host" with one rule (`core.managed_host`): diagnostics, read-only shell, Docker diagnostics and container actions, transfers, routines, workflows, infra snapshot, network discovery and host health accept verified onboarded hosts. `list_servers` lists both.
+- Docker on onboarded hosts uses the account's real rights (docker group, else sudo with the central password). Onboarded hosts use the central sudo password unless `HOMELAB_ONBOARDED_SUDO=off`.
+- Redirect instead of a card: a single-line `ssh_exec`/`sudo_exec` request that the card-free read-only profile provably covers gets "call readonly_exec_command(...)" back with the exact arguments (host, command, elevate, timeout); no card, nothing ran. Covered means: bash reads the same words (a quoted glob, a brace or mixed quoting keeps the card), the same rights (`sudo <one command>` is that command elevated; `sudo a | b` keeps the card because sudo covers only `a`) and the same timeout (1–120 s). The only difference: the profile runs pipelines with `pipefail`, so the exit code also reports a failing earlier stage; output is the same. Docker follows the account's own Docker route, as when readonly_exec_command is called directly. Every other free shell stays a card.
+- Docker on onboarded hosts: access is proven against the daemon (`docker version` as the account, cached 300 s), not read from group membership.
+- Output redaction is JSON-safe (live finding on 0.16.0): JSON and JSON-lines outputs are redacted per string value, so a secret-looking value no longer breaks the document (`journal_tail` timed out and held the guest for 300 s). Redaction also covers URL userinfo, `--password x` flags and names such as `DB_PASSWORD=`.
+- Remaining differences with a technical or identity reason are listed in docs/design/v0.16-host-parity.md.
+
+## 0.16.1
+
+- Network discovery (live finding on 0.16.0): neighbours on host-local container and overlay bridges (`docker0`, `br-<id>`, `veth*`, `docker_gwbridge`, CNI/flannel/calico/vxlan, `tailscale0`) are no longer reported as LAN devices. Docker reuses the same private addresses on every host, which showed up as IP/MAC conflicts. Real LAN interfaces and bridges (`eth0`, `br0`, `vmbr0`) are unchanged.
+
 ## 0.16.0
 
 Owner decisions of 2026-12-19 (S1 central sudo, combined discovery, journal_tail). No tool name, input schema, annotation, risk class or approval route changed; one reviewed tool description (prepare_host_onboarding). Everything new is off or evidence-only until the owner switches it on.

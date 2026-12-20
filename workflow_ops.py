@@ -109,7 +109,7 @@ def validate_plan(kind, steps):
             raise ValueError("QNAP sudo is not supported")
         normalized = {"key": key, "host": host, "operation": operation}
         if operation in CONTAINER_OPERATIONS:
-            if set(step) != {"key","host","operation","target"} or host not in core.HOSTS:
+            if set(step) != {"key","host","operation","target"} or not core.managed_host(host):
                 raise ValueError("Container step requires a Docker host and full container ID")
             if not isinstance(step["target"], str):
                 raise ValueError("Invalid container target")
@@ -123,7 +123,7 @@ def validate_plan(kind, steps):
             target = step["target"]
             if operation == "coolify:update":
                 from coolify_ops import valid_uuid
-                if host not in core.HOSTS:
+                if not core.managed_host(host):
                     raise ValueError("Coolify step requires a configured Docker host")
                 normalized["target"] = valid_uuid(target)
             elif operation == "coolify:batch":
@@ -171,7 +171,7 @@ def batch_scope(targets):
 
 def page_scope(host, config, operation):
     from file_ops import filename, remote_path
-    if host not in core.HOSTS or operation not in PAGE_OPERATIONS or not isinstance(config,dict):
+    if not core.managed_host(host) or operation not in PAGE_OPERATIONS or not isinstance(config,dict):
         raise ValueError("Invalid transfer page scope")
     mode = "upload" if operation == "file:upload-page" else "download"
     fields = {"mode","minutes","name" if mode == "upload" else "paths"}

@@ -106,10 +106,10 @@ def read_specialist(sources, section, offset=0):
 
 
 def read_host_health(source, hosts, host):
-    """Explicit observation of one configured host; no CUP or inventory refresh."""
+    """Explicit observation of one managed host (configured or verified onboarded); no CUP or inventory refresh."""
     import math
     if type(host) is not str or host not in hosts:
-        raise ValueError("Unknown configured host")
+        raise ValueError("Unknown managed host")
     base = {"schema": 1, "host": host, "status": "unavailable", "observed_at": int(time.time())}
     def number(value, upper=2**53-1):
         return value if type(value) in (int,float) and math.isfinite(value) and 0 <= value <= upper else None

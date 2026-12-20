@@ -179,7 +179,8 @@ def render(stages):
     return " | ".join(" ".join(q(t) for t in s) for s in stages)
 
 
-def run(host, command, elevate=False, timeout=60, container=None):
+def plan(host, command, elevate=False, timeout=60, container=None):
+    """Validate one read-only command for this host without running it: (stages, programs, elevate)."""
     if not core.known_host(host):
         raise ValueError("Unknown host")
     if type(timeout) is not int or not 1 <= timeout <= 120:
@@ -191,18 +192,21 @@ def run(host, command, elevate=False, timeout=60, container=None):
     if container is not None:
         if not isinstance(container, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container):
             raise ValueError("container: a container name or id")
-        if host not in core.HOSTS:
+        if not core.managed_host(host):
             raise ValueError("Containers only on managed Docker hosts")
         if "docker" in programs:
             raise ValueError("docker is not available inside a container")
     if host in core.NAS_HOSTS and elevate:
         raise ValueError("QNAP: no sudo")
-    if "docker" in programs and core.onboarded_entry(host) is not None:
-        raise ValueError("Onboarded host: no Docker")
     if host in core.PVE_HOSTS:
         elevate = False  # already root
-    if core.docker_needs_sudo(host) and "docker" in programs:
+    if "docker" in programs and core.docker_needs_sudo(host):
         elevate = True
+    return stages, programs, elevate
+
+
+def run(host, command, elevate=False, timeout=60, container=None):
+    stages, programs, elevate = plan(host, command, elevate, timeout, container)
     if container is not None:
         # Inside the container: POSIX sh (many images have no bash), same validated pipeline.
         args = ["docker", "exec", container, "sh", "-c", render(stages)]

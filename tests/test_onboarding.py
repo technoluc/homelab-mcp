@@ -153,7 +153,7 @@ class OnboardingTests(Base):
         self.assertEqual(a['target']['address'], '192.168.40.77')
         self.assertEqual(a['target']['fingerprint'], ob.fingerprint(HOST_KEY.split()[1]))
         self.assertIn(a['target']['fingerprint'], a['script'])
-        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (no sudo)')
+        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (managed host like a configured one; sudo with the central password)')
         self.assertEqual(self.keys(), [])
         blob = SERVER_KEY.split()[1]
         self.assertEqual([r[3:-2][1::2] for r in guest.runs if r[1] == 'create'],
@@ -165,9 +165,9 @@ class OnboardingTests(Base):
         self.use(self.guest(groups='aceventura adm sudo docker'), HOMELAB_ONBOARDING_USER='aceventura')
         a = ob.prepare('1', VMID, 'fresh-vm')
         self.assertIn('Gebruiker aceventura · groepen met rechten: sudo, docker', a['script'])
-        self.assertIn('server gebruikt op geregistreerde hosts zelf geen sudo of Docker', a['impact'])
-        self.assertIn('rechten van dit account (sudo, docker)', a['impact'])
-        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (account groups: sudo, docker; server uses no sudo)')
+        self.assertIn('beheerde host zoals elke geconfigureerde host', a['impact'])
+        self.assertIn('Rechten van dit account die de server dan gebruikt: sudo, docker', a['impact'])
+        self.assertEqual(core.risk_for(a), 'security / new MCP SSH access to one guest (managed host like a configured one; account groups: sudo, docker; sudo with the central password)')
         job = self.run_card(a)
         self.assertEqual(job['result']['outcome'], 'verified', job)
         self.assertNotIn('(geen sudo)', job['result']['output'])
@@ -207,7 +207,7 @@ class OnboardingTests(Base):
         self.assertTrue(lines[0].startswith('restrict ' + SERVER_KEY + ' homelab-mcp-onboard:'))
         reg = ob.listing()['hosts']
         self.assertEqual([(h['alias'], h['address'], h['user'], h['sudo'], h['state']) for h in reg],
-                         [('fresh-vm', '192.168.40.77', 'homelab-mcp', 'none', 'verified')])
+                         [('fresh-vm', '192.168.40.77', 'homelab-mcp', 'password', 'verified')])
         kh = ob.known_hosts()
         self.assertEqual(oct(kh.stat().st_mode & 0o777), '0o600')
         self.assertEqual(kh.read_text(), 'onboard-fresh-vm ' + HOST_KEY + '\n')
@@ -482,33 +482,29 @@ class ExistingToolsTests(Base):
         self.assertEqual(self.run_card(ob.prepare('1', VMID, 'fresh-vm'))['result']['outcome'], 'verified')
         return guest
 
-    def test_central_sudo_password_switch_for_onboarded_hosts(self):
-        # v0.16 Option S1: off by default; with HOMELAB_ONBOARDED_SUDO=password the central value is used,
-        # elevation still needs a card (prepare_shell) and literal sudo commands stay refused.
+    def test_central_sudo_password_for_onboarded_hosts(self):
+        # v0.16 host parity: an onboarded host is a password-sudo host by default (opt-out: off);
+        # elevation through a free shell still needs a card (prepare_shell).
         self.onboard()
         seen = []
-        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDED_SUDO': 'password'}):
-            with self.assertRaisesRegex(ValueError, 'HOMELAB_SUDO_PASSWORD_DEFAULT'):
-                core.prepare_shell('fresh-vm', 'id', elevate=True)  # no value yet: refused before any card
-            with patch.dict(p.os.environ, {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic-value'}):
-                self.assertEqual(core.sudo_secret_source('fresh-vm'), 'default')
-                card = core.prepare_shell('fresh-vm', 'id', elevate=True)
-                self.assertTrue(card['elevated'])  # a card, never direct execution
-                with self.assertRaisesRegex(ValueError, 'elevation, not a sudo command'):
-                    core._run('fresh-vm', ['sudo', '-n', 'id'])
-                with patch.object(core, 'ssh_command', side_effect=lambda h, a: seen.append(list(a)) or ['sh', '-c', 'cat >/dev/null; echo ok']):
+        with self.assertRaisesRegex(ValueError, 'HOMELAB_SUDO_PASSWORD_DEFAULT'):
+            core.prepare_shell('fresh-vm', 'id', elevate=True)  # no value yet: refused before any card
+        with patch.dict(p.os.environ, {'HOMELAB_SUDO_PASSWORD_DEFAULT': 'central-synthetic-value'}):
+            self.assertEqual(core.sudo_secret_source('fresh-vm'), 'default')
+            card = core.prepare_shell('fresh-vm', 'id', elevate=True)
+            self.assertTrue(card['elevated'])  # a card, never direct execution
+            with patch.object(core, 'ssh_command', side_effect=lambda h, a: seen.append(list(a)) or ['sh', '-c', 'cat >/dev/null; echo ok']):
+                core._run('fresh-vm', ['id'], elevate=True)
+            self.assertEqual(seen[-1][:5], ['sudo', '-k', '-S', '-p', ''])
+            self.assertNotIn('central-synthetic-value', ' '.join(seen[-1]))
+            self.assertEqual([(h['sudo'], h['server_sudo']) for h in ob.listing()['hosts']], [('password', 'default')])
+            self.assertNotIn('central-synthetic-value', core.redact('x central-synthetic-value y'))
+        for value in ('off', 'typo'):  # explicit opt-out, and an unknown value fails closed
+            with patch.dict(p.os.environ, {'HOMELAB_ONBOARDED_SUDO': value}):
+                with self.assertRaisesRegex(ValueError, 'sudo switched off'):
                     core._run('fresh-vm', ['id'], elevate=True)
-                self.assertEqual(seen[-1][:5], ['sudo', '-k', '-S', '-p', ''])
-                self.assertNotIn('central-synthetic-value', ' '.join(seen[-1]))
-                self.assertEqual([h['server_sudo'] for h in ob.listing()['hosts']], ['default'])
-                self.assertNotIn('central-synthetic-value', core.redact('x central-synthetic-value y'))
-        with patch.dict(p.os.environ, {'HOMELAB_ONBOARDED_SUDO': 'typo'}):
-            with self.assertRaisesRegex(ValueError, 'no sudo'):
-                core._run('fresh-vm', ['id'], elevate=True)  # unknown switch value: off, fail closed
 
-    def test_transport_uses_the_pinned_registry_key_and_no_sudo(self):
-        import diagnostics
-        import readonly_exec
+    def test_transport_uses_the_pinned_registry_key(self):
         self.onboard()
         self.assertTrue(core.known_host('fresh-vm'))
         argv = core.ssh_command('fresh-vm', ['uptime'])
@@ -518,26 +514,52 @@ class ExistingToolsTests(Base):
         self.assertIn('UserKnownHostsFile=' + str(ob.known_hosts()), opts)
         self.assertEqual(argv[-3:], ['--', '192.168.40.77', 'uptime'])
         self.assertEqual(argv[argv.index('-l') + 1], 'homelab-mcp')
-        for call in (lambda: core._run('fresh-vm', ['id'], elevate=True), lambda: core._run('fresh-vm', ['sudo', '-n', 'id']),
-                     lambda: core.prepare_shell('fresh-vm', 'id', elevate=True)):
-            with self.assertRaisesRegex(ValueError, 'no sudo'):
-                call()
-        self.assertEqual(diagnostics.checked_system_host('fresh-vm'), 'fresh-vm')
-        with self.assertRaisesRegex(ValueError, 'Unknown configured host'):
-            diagnostics.checked_host('fresh-vm')  # Docker paths stay configuration-only
-        self.assertEqual(diagnostics.host_target('fresh-vm'), '192.168.40.77')
-        diagnostics.validate_target('fresh-vm', 22)  # its approved address passes the existing allowlist
-        with self.assertRaisesRegex(ValueError, 'Containers only'):
-            readonly_exec.run('fresh-vm', 'id', container='app')
         # Review L4 (v0.14): an expired shell card for an alias is never renewed onto a later registration.
         card = core.prepare_shell('fresh-vm', 'echo x')
         with core.transaction() as db:
             db.execute('UPDATE actions SET expires=1 WHERE id=?', (card['id'],))
         with self.assertRaisesRegex(ValueError, 'only for configured hosts'):
             core.renew_shell(card['id'])
-        # Review L2 (v0.14): no Docker through the read-only shell either, whatever groups the guest user has.
-        with self.assertRaisesRegex(ValueError, 'no Docker'):
-            readonly_exec.run('fresh-vm', 'docker ps')
+
+    def test_host_parity_every_managed_host_gate_accepts_a_verified_registration(self):
+        # v0.16 host parity (owner principle): no tool limits a host because of how it was added.
+        import container_cleanup
+        import diagnostics
+        import readonly_exec
+        import secret_sinks
+        self.onboard()
+        self.assertTrue(core.managed_host('fresh-vm'))
+        self.assertIn('fresh-vm', core.managed_hosts())
+        self.assertIn('fresh-vm', core.ManagedHostSet())
+        self.assertEqual(core.ssh_target('fresh-vm'), 'homelab-mcp@192.168.40.77')  # transfers, node diagnostics, workflows
+        self.assertEqual(diagnostics.checked_host('fresh-vm'), 'fresh-vm')  # Docker reads and probes from the host
+        self.assertEqual(diagnostics.checked_system_host('fresh-vm'), 'fresh-vm')
+        self.assertEqual(diagnostics.host_target('fresh-vm'), '192.168.40.77')
+        diagnostics.validate_target('fresh-vm', 22)
+        # Docker rights are proven against the daemon (owner 2026-12-20), not read from group membership.
+        with patch.object(core, '_run', return_value={'exit_code': 0, 'output': '27.3.1\n'}) as probe:
+            core._DOCKER_ACCESS.clear()
+            self.assertFalse(core.docker_needs_sudo('fresh-vm'))  # daemon reachable as the account: plain docker
+            self.assertEqual(probe.call_args.args[1], ['docker', 'version', '--format', '{{.Server.Version}}'])
+            self.assertNotIn('elevate', probe.call_args.kwargs)
+            stages, programs, elevate = readonly_exec.plan('fresh-vm', 'docker ps')
+            self.assertEqual((programs, elevate), (['docker'], False))
+            readonly_exec.plan('fresh-vm', 'id', container='app')
+        for denied in ({'exit_code': 1, 'output': 'permission denied while trying to connect to the Docker daemon socket'},
+                       {'exit_code': 0, 'output': ''}):
+            with patch.object(core, '_run', return_value=denied):
+                core._DOCKER_ACCESS.clear()
+                self.assertTrue(core.docker_needs_sudo('fresh-vm'))  # in the group or not: no access -> central sudo
+        core._DOCKER_ACCESS.clear()
+        with patch.object(core, 'run', return_value={'exit_code': 0, 'output': 'a' * 64}):
+            self.assertEqual(core.prepare('fresh-vm', 'a' * 64, 'restart')['host'], 'fresh-vm')  # same container card
+        with self.assertRaisesRegex(ValueError, 'passwordless sudo'):
+            secret_sinks.check_host('fresh-vm')  # technical: a password-sudo host cannot take stdin data under sudo -S
+        self.assertIsNotNone(container_cleanup)
+        ob._set_state('fresh-vm', 'revoking')  # revocation removes every path at once
+        self.assertFalse(core.managed_host('fresh-vm'))
+        with self.assertRaisesRegex(ValueError, 'Unknown host'):
+            core.ssh_target('fresh-vm')
 
     def test_address_choice_follows_the_central_diagnostic_policy(self):
         # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.
@@ -601,14 +623,6 @@ class ExistingToolsTests(Base):
         self.assertFalse([r for r in guest.runs[before:] if r[1] == 'create'])  # nothing executed in the guest
         with patch.dict(p.os.environ, {'HOMELAB_ONBOARDING': ''}), self.assertRaisesRegex(ValueError, 'disabled'):
             ob.check('fresh-vm')
-
-    def test_only_intended_tools_accept_an_onboarded_alias(self):
-        import file_ops
-        import readonly_ops
-        self.onboard()
-        with self.assertRaisesRegex(ValueError, 'Unknown host'):
-            core.ssh_target('fresh-vm')  # transfers, node diagnostics and workflows validate with ssh_target
-        self.assertTrue(core.known_host('fresh-vm'))
 
     def test_alias_with_open_cards_cannot_be_registered_again(self):
         self.onboard()

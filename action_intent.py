@@ -9,6 +9,7 @@ not parsed into a safe classification; lexical signals can only add warnings.
 import hashlib
 import json
 import re
+import shlex
 
 import core
 
@@ -117,12 +118,67 @@ def fixed_diagnostic(host, script, elevate):
     if host in core.NAS_HOSTS:
         if elevate or core.SAFE[command] not in (["hostname"], ["id"], ["whoami"], ["uname", "-a"], ["uptime"]):
             return None
-    elif host not in core.HOSTS:
+    elif not core.managed_host(host):
         return None
     return {"tool": "diagnostic_exec", "host": host, "command": command, "elevate": bool(elevate)}
 
 
-def refuse_fixed_diagnostic(host, script, elevate, workflow_id=None, step_key=None):
+EXPANDING = set("*?[]~")
+
+
+def _same_words(command, stages):
+    """True when bash reads `command` as exactly the words readonly_exec_command renders from `stages`.
+    The profile re-quotes tokens, so a quoted glob or tilde would expand there, an unquoted brace or `#`
+    would not: any such difference, or quoting this check cannot follow, keeps the card route."""
+    import readonly_exec
+    lexer = shlex.shlex(command, posix=False, punctuation_chars="|")
+    lexer.whitespace_split = True
+    raw = [t for t in lexer if t != "|"]
+    words = [t for stage in stages for t in stage]
+    if len(raw) != len(words):
+        return False
+    for r, t in zip(raw, words):
+        q = readonly_exec.render([[t]])
+        if r == q:
+            continue
+        quoted = len(r) >= 2 and r[0] == r[-1] and r[0] in "'\"" and r[0] not in r[1:-1] and r[1:-1] == t
+        if not quoted or (q == t and EXPANDING & set(t)):
+            return False
+    return True
+
+
+def readonly_route(host, script, elevate, timeout=None):
+    """The card-free read-only profile provably does the same: one line the profile accepts for this host,
+    read by bash as the same words, with the same rights (`sudo <one command>`, plain sudo without options,
+    is that command elevated; a pipeline keeps the card because sudo would cover only its first stage).
+    Words such as sudo or docker never block a script; anything else keeps the card route."""
+    if not isinstance(script, str) or "\n" in script.strip() or (timeout is not None and not 1 <= timeout <= 120):
+        return None
+    command, elevated = script.strip(), bool(elevate)
+    head, _, rest = command.partition(" ")
+    if head == "sudo":
+        rest = rest.strip()
+        if not rest or rest.startswith("-"):
+            return None
+        command, sudo_prefix = rest, True
+    else:
+        sudo_prefix = False
+    try:
+        import readonly_exec
+        # plan() changes elevation only where readonly_exec_command itself does: Docker through the account's
+        # own Docker route (sudo when it cannot reach the daemon) and Proxmox nodes that already run as root.
+        stages, _, _ = readonly_exec.plan(host, command, elevated or sudo_prefix, timeout or 60)
+    except ValueError:
+        return None
+    if sudo_prefix and not elevated and len(stages) > 1:
+        return None
+    elevated = elevated or sudo_prefix
+    if not _same_words(command, stages):
+        return None
+    return {"tool": "readonly_exec_command", "host": host, "command": command, "elevate": elevated}
+
+
+def refuse_fixed_diagnostic(host, script, elevate, workflow_id=None, step_key=None, timeout=None):
     """Point an exact fixed diagnostic to its existing no-card route.
 
     Only outside workflows: a workflow step needs its own ledger action.
@@ -136,6 +192,14 @@ def refuse_fixed_diagnostic(host, script, elevate, workflow_id=None, step_key=No
                          + json.dumps(covered["command"]) + ", elevate=" + ("true" if covered["elevate"] else "false")
                          + ") directly; no approval card was created. Owner-requested approval tests use a script "
                          "that is not exactly a fixed diagnostic.")
+    route = readonly_route(host, script, elevate, timeout)
+    if route:
+        args = {"host": route["host"], "command": route["command"], "elevate": route["elevate"]}
+        if timeout is not None:
+            args["timeout"] = timeout
+        raise ValueError("Read-only profile covers this exactly: call readonly_exec_command(" + ", ".join(k + "=" + json.dumps(v) for k, v in args.items())
+                         + ") directly and use its result; no approval card was created and nothing ran. "
+                         "Follow this redirect yourself; it needs no owner action.")
 
 
 def signals(script):

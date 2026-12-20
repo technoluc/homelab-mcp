@@ -553,7 +553,7 @@ def build_snapshot(observations,compose,apps,cup,started,nas=None):
     for h,obs in observations.items():
         m=obs["mounts"]
         names.setdefault(h,set()).add(h)
-        configured=core.HOSTS[h].rsplit("@",1)[-1].lower()
+        configured=core.ssh_target(h).rsplit("@",1)[-1].lower()
         names[h].add(configured)
         if m.get("hostname"): names[h].add(m["hostname"].lower())
         names[h].update(m.get("addresses",[]))
@@ -843,11 +843,13 @@ def collect(refresh_cup=True):
     import topology_correlation
     started=int(time.time())
     if len(core.HOSTS)>16: raise ValueError("Configured host limit")
+    # v0.16 host parity: verified onboarded hosts are observed like configured ones (shared bound).
+    observed_hosts=sorted(core.HOSTS)+sorted(h for h in core.managed_hosts() if h not in core.HOSTS)[:core.MAX_MANAGED_HOSTS-len(core.HOSTS)]
     with ThreadPoolExecutor(max_workers=3) as pool:
         # Carry the calling tool into worker threads so audit rows name it.
         def submit(fn,*args):
             return pool.submit(contextvars.copy_context().run,fn,*args)
-        futures={h:submit(host_observations,h) for h in sorted(core.HOSTS)}
+        futures={h:submit(host_observations,h) for h in sorted(observed_hosts)}
         compose=submit(source,"coolify.services",lambda:control_inventory("compose"))
         apps=submit(source,"coolify.applications",lambda:control_inventory("git"))
         cup=submit(source,"cup.refresh" if refresh_cup else "cup.cached_read",lambda:cup_inventory(refresh_cup))
@@ -1007,7 +1009,7 @@ def stale_cup_service(row):
 def page(section="summary",host=None,offset=0,limit=25,*,_transform=None):
     if section not in ("summary","hosts","containers","services","mounts","nfs_sources","routers","networks","units","edges","warnings","cup_rows","cup_updates","topology_nodes","topology_edges","topology_warnings","topology_proxmox","topology_arcane"):
         raise ValueError("Unknown inventory section")
-    if host is not None and host not in core.HOSTS and host!=NAS_HOST: raise ValueError("Unknown host")
+    if host is not None and not core.managed_host(host) and host!=NAS_HOST: raise ValueError("Unknown host")
     if type(offset) is not int or not 0<=offset<=2**53-1 or type(limit) is not int or not 1<=limit<=MAX_PAGE:
         raise ValueError(PAGE_ERROR)
     s=load()
@@ -1067,14 +1069,14 @@ def widget_service_lookup(node_id, expected_snapshot):
     if len(rows)!=1:
         return {"status":"unavailable"}
     row=rows[0]
-    if row.get("kind") not in ("compose","git") or row.get("host") not in core.HOSTS:
+    if row.get("kind") not in ("compose","git") or not core.managed_host(row.get("host")):
         return {"status":"unsupported"}
     return {"status":"ok","id":node_id,"kind":row["kind"],"host":row["host"],"uuid":coolify_ops.valid_uuid(row["uuid"]),"snapshot_stale":observed["stale"]}
 
 
 def find_service(query,host=None):
     q=label(query).casefold()
-    if host is not None and host not in core.HOSTS: raise ValueError("Unknown host")
+    if host is not None and not core.managed_host(host): raise ValueError("Unknown host")
     s=load()
     ids={c["service_id"] for c in s["containers"] if c["host"]==host and c.get("service_id")}
     services,containers=s["services"],s["containers"]

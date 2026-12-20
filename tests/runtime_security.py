@@ -316,8 +316,12 @@ class IntentCardTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(Exception, "diagnostic_exec"):
                         await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h"})
                     self.assertEqual(core.recent_jobs(), [])
-                    intent = {"purpose": "Schijfruimte /data controleren", "expected_impact": "read_only", "reversibility": "reversible"}
-                    result = await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h /data", "intent": intent})
+                    # 0.16.2 redirect: a line the read-only profile covers gets readonly_exec back, no card, nothing ran.
+                    with self.assertRaisesRegex(Exception, "readonly_exec"):
+                        await client.call_tool("sudo_exec", {"host": "node-a", "script": "df -h /data"})
+                    self.assertEqual(core.recent_jobs(), [])
+                    intent = {"purpose": "Testbestand aanmaken", "expected_impact": "read_only", "reversibility": "reversible"}
+                    result = await client.call_tool("sudo_exec", {"host": "node-a", "script": "touch /tmp/homelab-approval-test", "intent": intent})
                     action = result.structured_content
                     self.assertEqual(action["risk"], "high / arbitrary shell")
                     basis = action["review_basis"]
@@ -330,9 +334,42 @@ class IntentCardTests(unittest.IsolatedAsyncioTestCase):
                     reopened = await client.call_tool("approval_card", {"action_id": action["id"]})
                     self.assertEqual(reopened.structured_content["review_basis"]["ai_expectation"]["purpose"], intent["purpose"])
                     with self.assertRaisesRegex(Exception, "geheime"):
-                        await client.call_tool("ssh_exec", {"host": "node-a", "script": "id -u", "intent": {"purpose": "password=hunter2"}})
+                        await client.call_tool("ssh_exec", {"host": "node-a", "script": "touch /tmp/homelab-approval-test", "intent": {"purpose": "password=hunter2"}})
                     self.assertEqual([j["id"] for j in core.recent_jobs()], [action["id"]])
 
+
+    async def test_redirect_names_a_registered_tool_and_runs_the_same_command(self):
+        # Owner 2026-12-20: the redirect must name the real MCP tool and be followable as given.
+        from fastmcp import Client
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {**ENV, "XDG_DATA_HOME": directory}, clear=True), patch.object(core, "DATA", Path(directory)):
+                import server
+                async with Client(server.mcp) as client:
+                    tools = {tool.name for tool in await client.list_tools()}
+                    cases = [("ssh_exec", "journalctl -u ssh -n 50 | tail -n 5", False),
+                             ("ssh_exec", "sudo journalctl -u ssh -n 5", True),
+                             ("sudo_exec", "grep -c sshd /var/log/auth.log", True)]
+                    for tool, script, elevated in cases:
+                        with self.assertRaises(Exception) as caught:
+                            await client.call_tool(tool, {"host": "node-a", "script": script, "timeout": 30})
+                        message = str(caught.exception)
+                        name, args = re.search(r"call (\w+)\((.*)\) directly", message).groups()
+                        self.assertIn(name, tools)
+                        kwargs = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|true|false|\d+)', args)}
+                        self.assertEqual(kwargs["timeout"], 30)
+                        self.assertEqual(kwargs["elevate"], elevated)
+                        self.assertEqual(core.recent_jobs(), [])  # no card, nothing queued
+                        calls = []
+                        def fake(host, argv, elevate=False, timeout=None, **kw):
+                            calls.append((host, argv, elevate, timeout))
+                            return {"exit_code": 0, "output": "ok\n"}
+                        with patch.object(core, "_run", side_effect=fake):
+                            result = (await client.call_tool(name, kwargs)).structured_content
+                        self.assertEqual(result["approval"], "none_required")
+                        host, argv, elevate, timeout = calls[-1]
+                        # The card would have run [shell, -c, script] with this elevation and timeout.
+                        self.assertEqual((host, argv[:2], elevate, timeout), ("node-a", [core.shell_for_host("node-a"), "-c"], elevated, 30))
+                        self.assertEqual(argv[2], "set -o pipefail; " + script.removeprefix("sudo "))
 
 class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
     async def test_reported_server_release_version(self):
