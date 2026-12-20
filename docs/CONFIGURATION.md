@@ -126,11 +126,14 @@ central password; approval follows risk exactly as on configured hosts. The
 installed key line is `restrict`ed but runs as that account, so before the card the
 server reads the account's groups inside the guest and the card names any of
 `sudo`, `wheel`, `admin` or `docker` (sudo rules outside groups are not read).
-Coolify server mapping follows automatically (0.16.4): a verified onboarded host whose
-address matches exactly one Coolify server gets that server's UUID; configured mappings
-win. An expired shell card for an alias is renewed only while the registration is the
-same one the card was reviewed for (re-onboarding or revocation needs a new card). The
-one remaining difference is Arcane: agent IDs come only from this file. A guest whose account
+Coolify and Arcane mappings follow automatically (0.16.4), only on proven identity:
+a Coolify server maps to an onboarded host when its IP is the registration address and it
+presents the registration's pinned host key to the Coolify host (an equal IP on another
+network proves nothing); the mapping is re-proven before every Coolify mutation and dropped
+at once on revocation, re-onboarding or an address change. An Arcane agent maps when it
+reports a Docker container ID that the host's own `docker ps` also lists. Configured
+mappings always win. An expired shell card for an alias is renewed only while the
+registration is the same one the card was reviewed for. A guest whose account
 already holds the server key without the onboarding tag is refused: that key
 would bypass `restrict` and could not be revoked by offboarding. Once verified, the alias
 works in every tool that takes a host, without editing this file or redeploying. `onboarded_host_check`

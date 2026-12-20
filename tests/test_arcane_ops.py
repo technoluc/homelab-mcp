@@ -100,6 +100,40 @@ class ArcaneTests(unittest.TestCase):
         self.assertEqual(row["containers"]["items"][0]["project_candidate"],PID)
         self.assertNotIn("secret",json.dumps(result))
 
+    def test_onboarded_agent_is_mapped_only_by_a_shared_container_id(self):
+        # Host parity (review 2026-12-20): an onboarded Docker host gets its Arcane agent without configuration,
+        # proven by a container ID both sides report; no shared ID, ambiguity or no Docker maps nothing.
+        import core
+        import onboarding
+        other="99999999-2222-3333-4444-555555555555"
+        agents=[{"id":AID,"name":"media","agentHost":{"hostname":"node-d"}},{"id":other,"name":"vm","agentHost":{"hostname":"guest-x"}}]
+        theirs={AID:["a"*64],other:["b"*64,"c"*64]}
+        def read(c,k,agent=None):
+            if k=="spec": return {"status":"ok","value":SPEC}
+            if k=="agents": return {"status":"ok","value":page(agents)}
+            if k=="projects": return {"status":"ok","value":{"success":True,"data":[]}}
+            if agent not in c["mapping"]: raise ValueError("unknown_configured_agent")
+            return {"status":"ok","value":page([{"id":i,"names":["/x"],"labels":{},"state":"running"} for i in theirs[agent]])}
+        regs=[{"alias":"fresh-vm","state":"verified"}]
+        def run(host,argv,timeout=None):
+            self.assertEqual(argv,["docker","ps","-aq","--no-trunc"])
+            return {"exit_code":0,"output":host_ids+"\n"}
+        common=(patch.dict(a.os.environ,CFG,clear=True),patch.object(a,"read",side_effect=read),
+                patch.object(onboarding,"enabled",return_value=True),patch.object(onboarding,"registered",return_value=regs),
+                patch.object(core,"onboarded_entry",return_value={"alias":"fresh-vm"}),
+                patch.object(core,"docker_absent",return_value=False),patch.object(core,"run",side_effect=run))
+        def collect():
+            with common[0],common[1],common[2],common[3],common[4],common[5],common[6]:
+                return {r["id"]:r for r in a.collect()["agents"]}
+        host_ids="c"*64+"\n"+"d"*64
+        rows=collect()
+        self.assertEqual((rows[other]["host_candidate"],rows[other]["host_identity"]),("fresh-vm","container_id_match"))
+        self.assertEqual(rows[AID]["host_identity"],"hostname_match_candidate")  # configured agent unchanged
+        host_ids="d"*64  # nothing shared: no mapping
+        self.assertEqual(collect()[other]["inventory_status"],"not_selected")
+        host_ids="a"*64  # shares only with the configured agent's daemon: never re-bound
+        self.assertEqual(collect()[other]["inventory_status"],"not_selected")
+
     def test_invalid_contract_is_sanitized_and_never_authenticates(self):
         for version,expected in [("3.2.2","3.2.2"),("secret-value",None),([],None)]:
             spec={**SPEC,"info":{"version":version},"paths":{}}

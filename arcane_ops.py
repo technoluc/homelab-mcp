@@ -47,7 +47,7 @@ def config():
     name_ok=tls_name_allowed(name) or (address,name) in PAIRED_TLS_NAMES
     if address not in ADDRESSES or not name_ok:
         raise ValueError()
-    # Explicit, unique per-host agent IDs. Never follow addresses from the API.
+    # Explicit, unique per-host agent IDs. Never follow addresses from the API (onboarded hosts: onboarded_agents).
     mapping={}
     for host in sorted(HOSTS):
         # Agent IDs are non-secret configuration; the legacy per-host variable
@@ -184,13 +184,42 @@ def read_projected(c,kind,agent=None):
     if response["status"]!="ok": return response
     return project(kind,response["value"],agent)
 
+def onboarded_agents(c,items):
+    """agent ID -> verified onboarded alias, proven by a shared Docker container ID (256-bit, unique per daemon):
+    the agent's containers (fixed Arcane read) and the host's own `docker ps` (its account's real Docker rights).
+    Host parity (v0.16 §5f): no configuration and no card; an agent without containers, or any ambiguity, maps nothing."""
+    import core
+    import onboarding
+    if not onboarding.enabled(): return {}
+    taken=set(c["mapping"].values())
+    aliases=[r["alias"] for r in onboarding.registered()
+             if r["state"]=="verified" and r["alias"] not in taken and core.onboarded_entry(r["alias"]) is not None][:8]
+    candidates=[a["id"] for a in items if a["id"] not in c["mapping"]][:4]
+    if not aliases or not candidates: return {}
+    ours={}
+    for host in aliases:
+        try:
+            if core.docker_absent(host): continue
+            r=core.run(host,["docker","ps","-aq","--no-trunc"],timeout=30)
+        except Exception: continue  # one unreachable host never hides another's proof
+        if r["exit_code"] or r.get("truncated"): continue
+        ids={x for x in r["output"].split() if CID.fullmatch(x)}
+        if ids: ours[host]=ids
+    if not ours: return {}
+    probe={**c,"mapping":{**c["mapping"],**{a:None for a in candidates}}}
+    theirs={a:{i["id"] for i in read_projected(probe,"containers",a).get("items",[])} for a in candidates}
+    pairs=[(a,h) for a in theirs for h in ours if theirs[a]&ours[h]]
+    agents=[a for a,_ in pairs]; hosts=[h for _,h in pairs]
+    return {a:h for a,h in pairs if agents.count(a)==1 and hosts.count(h)==1}
+
 def one_agent(c,agent):
     aid=agent["id"]
     host=c["mapping"].get(aid)
     if host is None: return {**agent,"host_candidate":None,"inventory_status":"not_selected"}
     # A local agent may have no hostname. Configuration alone is not identity proof.
     identity="hostname_match_candidate" if agent["hostname"]==host else "configured_candidate_only"
-    if agent["hostname"] and agent["hostname"]!=host:
+    if aid in c.get("proven",()): identity="container_id_match"  # onboarded alias need not equal the hostname
+    elif agent["hostname"] and agent["hostname"]!=host:
         return {**agent,"host_candidate":host,"host_identity":"hostname_conflict","inventory_status":"partial"}
     projects=read_projected(c,"projects",aid)
     containers=read_projected(c,"containers",aid)
@@ -217,10 +246,14 @@ def collect():
     agents=read_projected(c,"agents")
     if agents["status"] not in ("ok","partial"): return agents
     items=agents.get("items",[])
-    # Max 4 configured agent IDs, no fanout to unknown API-provided addresses.
+    try: proven=onboarded_agents(c,items)
+    except Exception: proven={}  # no evidence, no mapping; configured agents are unaffected
+    configured=c["mapping"]
+    c={**c,"mapping":{**configured,**proven},"proven":set(proven)}
+    # Max 4 configured agent IDs (plus at most 4 proven onboarded), no fanout to unknown API-provided addresses.
     with ThreadPoolExecutor(max_workers=2) as pool:
         result=list(pool.map(lambda a:one_agent(c,a),items))
-    missing=sorted(set(c["mapping"])-{a["id"] for a in items})
+    missing=sorted(set(configured)-{a["id"] for a in items})
     complete=agents["status"]=="ok" and not missing and all(a["inventory_status"] in ("ok","not_selected") for a in result)
     return {"status":"ok" if complete else "partial","started_at":started,"completed_at":int(time.time()),
             "version":version,"agents":result,"configured_agents_not_observed":missing,

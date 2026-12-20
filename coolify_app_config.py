@@ -95,6 +95,8 @@ def host_for(server_uuid):
     hosts = [h for h, u in COOLIFY_SERVERS.items() if u == server_uuid and core.managed_host(h)]
     if len(hosts) != 1:
         raise ValueError("Application server has no confirmed Coolify host mapping")
+    if COOLIFY_SERVERS.confirm(hosts[0]) != server_uuid:
+        raise ValueError("Application server has no confirmed Coolify host mapping")
     return hosts[0]
 
 

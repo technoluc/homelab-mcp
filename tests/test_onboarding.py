@@ -594,25 +594,55 @@ class ExistingToolsTests(Base):
         core._DOCKER_ACCESS.clear()
 
     def test_coolify_server_mapping_for_an_onboarded_host_without_configuration(self):
-        # §5f: Coolify-managed onboarded hosts get their server UUID from an exact, unique IP match on the controller.
+        # §5f + review 2026-12-20: the address must be exactly one Coolify server AND that server must present the
+        # registration's pinned host key to the Coolify host; an equal IP on another network proves nothing.
         import batch_ops
         import coolify_ops
         self.onboard()
         uuid = "c" * 24
-        with patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': uuid}) as match:
+        pinned = {" ".join(HOST_KEY.split()[:2])}
+        other = {"ssh-ed25519 " + "B" * 68}
+        hit = {'192.168.40.77': (uuid, 22)}
+        with patch.object(coolify_ops, 'onboarded_servers', return_value=hit) as match, \
+                patch.object(coolify_ops, 'server_host_keys', return_value=pinned) as scan:
             servers = batch_ops._CoolifyServers({'paas-x': 'd' * 24})
             self.assertEqual(servers['fresh-vm'], uuid)
             self.assertEqual(servers['paas-x'], 'd' * 24)  # configured entries stay
             self.assertEqual(list(match.call_args.args[0]), ['192.168.40.77'])
-        with patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': 'd' * 24}):
+            self.assertEqual(scan.call_args.args, ('192.168.40.77', 22))
+            self.assertEqual(servers.confirm('fresh-vm'), uuid)  # fresh proof before a mutation
+            calls = match.call_count
+            ob._set_state('fresh-vm', 'revoking')  # offboarding drops the mapping at once, without waiting for the TTL
+            self.assertNotIn('fresh-vm', servers)
+            with self.assertRaisesRegex(ValueError, 'not confirmed now'):
+                servers.confirm('fresh-vm')
+            self.assertEqual(match.call_count, calls)  # nothing left to prove: no controller call
+        with patch.object(coolify_ops, 'onboarded_servers', return_value=hit), \
+                patch.object(coolify_ops, 'server_host_keys', return_value=other):
+            ob._set_state('fresh-vm', 'verified')
+            # Same IP, different machine (other network segment or re-used address): no mapping.
+            self.assertNotIn('fresh-vm', batch_ops._CoolifyServers({'paas-x': 'd' * 24}))
+        with patch.object(coolify_ops, 'onboarded_servers', return_value=hit), \
+                patch.object(coolify_ops, 'server_host_keys', side_effect=[pinned, other]):
+            servers = batch_ops._CoolifyServers({})
+            self.assertEqual(servers['fresh-vm'], uuid)
+            with self.assertRaisesRegex(ValueError, 'not confirmed now'):
+                servers.confirm('fresh-vm')  # the key changed since the cached proof
+        with patch.object(coolify_ops, 'onboarded_servers', return_value={'192.168.40.77': ('d' * 24, 22)}), \
+                patch.object(coolify_ops, 'server_host_keys', return_value=pinned):
             self.assertNotIn('fresh-vm', batch_ops._CoolifyServers({'paas-x': 'd' * 24}))  # a configured server is never re-bound
         with patch.object(coolify_ops, 'onboarded_servers', side_effect=RuntimeError('controller down')):
             self.assertEqual(dict(batch_ops._CoolifyServers({'paas-x': 'd' * 24}).items()), {'paas-x': 'd' * 24})
-        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.168.40.77'], ['e' * 24, '192.168.40.77']]):
+        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.168.40.77', 22], ['e' * 24, '192.168.40.77', 22]]):
             self.assertEqual(coolify_ops.onboarded_servers(['192.168.40.77']), {})  # ambiguous: no mapping
-        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.0.2.9']]):
+        with patch.object(coolify_ops, 'php_json', return_value=[[uuid, '192.0.2.9', 22]]):
             with self.assertRaises(RuntimeError):
                 coolify_ops.onboarded_servers(['192.168.40.77'])  # never accept an address that was not asked for
+        with patch.object(coolify_ops.core, 'run', return_value={'exit_code': 0, 'output': '# 192.0.2.9:22 SSH-2.0\n192.0.2.9 ' + HOST_KEY.split()[0] + ' ' + HOST_KEY.split()[1] + '\n'}) as run:
+            self.assertEqual(coolify_ops.server_host_keys('192.0.2.9', 22), pinned)
+            self.assertEqual(run.call_args.args[1], ['ssh-keyscan', '-T', '5', '-p', '22', '192.0.2.9'])
+        with self.assertRaises(ValueError):
+            coolify_ops.server_host_keys('192.0.2.9; id', 22)
 
     def test_address_choice_follows_the_central_diagnostic_policy(self):
         # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.

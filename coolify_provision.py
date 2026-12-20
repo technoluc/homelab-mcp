@@ -104,7 +104,7 @@ def target(host, project_uuid=None, environment_uuid=None, destination_uuid=None
     for value in (project_uuid, environment_uuid, destination_uuid):
         if value is not None:
             cf.valid_uuid(value)
-    server_uuid = COOLIFY_SERVERS[host]
+    server_uuid = COOLIFY_SERVERS.confirm(host)
     matches = []
     for group in cf.list_provision_targets()["groups"]:
         for s in group["servers"]:

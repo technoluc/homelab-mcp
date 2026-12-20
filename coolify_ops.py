@@ -267,19 +267,20 @@ def execute_update(token,p,*,progress_callback=None,strict_cup=False,before_star
 
 # Host parity (v0.16 §5f): a verified onboarded host that Coolify also manages gets its server UUID without
 # configuration. The controller compares server IPs with the verified registration addresses itself and
-# returns only exact, unique matches; no address leaves the controller and nothing is connected to.
+# returns only exact matches with their SSH port. An address alone proves nothing (the same private subnet can
+# exist on two networks): the mapping also needs the pinned host key, read from Coolify's own host.
 ONBOARDED_SERVER_MATCH = r'''
 $mcp_want=json_decode('%s',true);
 $mcp_hits=[];
 foreach(\App\Models\Server::query()->orderBy("id")->limit(51)->get() as $s){
-    if(in_array((string)$s->ip,$mcp_want,true)){$mcp_hits[]=[$s->uuid,(string)$s->ip];}
+    if(in_array((string)$s->ip,$mcp_want,true)){$mcp_hits[]=[$s->uuid,(string)$s->ip,(int)$s->port];}
 }
 echo "MCP_JSON:".json_encode($mcp_hits,JSON_THROW_ON_ERROR)."\n";
 '''
 
 
 def onboarded_servers(addresses):
-    """address -> Coolify server UUID for exact, unique IP matches (addresses: verified registration IPv4s)."""
+    """address -> (Coolify server UUID, SSH port) for exact, unique IP matches (addresses: verified registration IPv4s)."""
     import ipaddress
     want = sorted({str(ipaddress.IPv4Address(a)) for a in addresses})[:32]
     if not want:
@@ -289,10 +290,28 @@ def onboarded_servers(addresses):
         raise RuntimeError("Unexpected Coolify server match")
     hits = {}
     for row in rows:
-        if not (isinstance(row, list) and len(row) == 2 and row[1] in want):
+        if not (isinstance(row, list) and len(row) == 3 and row[1] in want and type(row[2]) is int and 0 < row[2] < 65536):
             raise RuntimeError("Invalid Coolify server match")
-        hits.setdefault(row[1], []).append(valid_uuid(row[0]))
+        hits.setdefault(row[1], []).append((valid_uuid(row[0]), row[2]))
     return {a: u[0] for a, u in hits.items() if len(u) == 1}
+
+
+def server_host_keys(address, port):
+    """Host keys that address:port presents to the Coolify host (keyscan, no login): proves which machine Coolify reaches.
+    shortcut: scanned from the Coolify host, not inside its container; both share the host's routes on a bridge network."""
+    import ipaddress
+    address = str(ipaddress.IPv4Address(address))
+    if type(port) is not int or not 0 < port < 65536:
+        raise ValueError("Invalid SSH port")
+    r = core.run(CONTROL, ['ssh-keyscan', '-T', '5', '-p', str(port), address], timeout=20)
+    if r.get('truncated'):
+        raise RuntimeError('Host key scan output truncated')
+    keys = set()
+    for line in r['output'].splitlines():
+        f = line.split()
+        if len(f) >= 3 and not line.startswith('#'):
+            keys.add(f[1] + ' ' + f[2])
+    return keys
 
 
 # Provisioning target discovery (#84). Fixed read-only projection; no model-

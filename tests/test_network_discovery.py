@@ -16,8 +16,14 @@ MAC_GUEST = "02:00:00:00:00:02"
 MAC_OTHER = "02:00:00:00:00:03"
 
 
-def probe_output(neigh=None, ts=None, neigh_state="ok", ts_state="ok"):
-    return {"neigh_state": neigh_state, "neigh": neigh or [], "ts_state": ts_state, "ts": ts}
+HOME_GW = [["02:00:00:00:00:99", "eth0"], ["02:00:00:00:00:99", "eth1"]]
+
+
+def probe_output(neigh=None, ts=None, neigh_state="ok", ts_state="ok", gw=None):
+    out = {"neigh_state": neigh_state, "neigh": neigh or [], "ts_state": ts_state, "ts": ts}
+    if gw:
+        out["gw"] = gw
+    return out
 
 
 def ts(self_row, peers, magic=True):
@@ -161,10 +167,10 @@ class MergeTests(unittest.TestCase):
             ts=ts(["node-a", "node-a.example.ts.net", ["100.64.0.1"], "linux", True, []],
                   [["router", "router.example.ts.net", ["100.64.0.2"], "linux", False, ["198.51.100.0/24"]],
                    ["phone", "phone.example.ts.net", ["100.64.0.3"], "ios", True, []],
-                   ["guest", "guest.example.ts.net", ["100.64.0.4"], "linux", True, []]], magic)), CIDRS)
+                   ["guest", "guest.example.ts.net", ["100.64.0.4"], "linux", True, []]], magic), gw=HOME_GW), CIDRS)
         b = n.parse(probe_output(neigh=[["192.0.2.30", MAC_OTHER, "eth1"], ["192.0.2.40", "02:00:00:00:00:05", "eth0"]],
                                  ts=ts(["router", "router.example.ts.net", ["100.64.0.2"], "linux", True,
-                                        ["198.51.100.0/24"]], [], magic)), CIDRS)
+                                        ["198.51.100.0/24"]], [], magic), gw=HOME_GW), CIDRS)
         return {"status": "ok", "reads": {"node-a": a, "node-b": b}}
 
     def test_management_states_and_edges(self):
@@ -207,7 +213,7 @@ class MergeTests(unittest.TestCase):
             "node-a": read(home_gw, [["192.0.2.1", home_gw, "eth0"], ["192.0.2.10", MAC_HOST, "eth0"]]),
             "node-b": read(home_gw, [["192.0.2.1", home_gw, "eth0"], ["192.0.2.20", MAC_GUEST, "eth0"]]),
             "cloud-1": read(cloud_gw, [["192.0.2.1", cloud_gw, "eth0"], ["192.0.2.10", MAC_OTHER, "eth0"]]),
-            "legacy": n.parse(probe_output(neigh=[["192.0.2.20", MAC_GUEST, "eth0"]]), CIDRS)}}
+            "legacy": n.parse(probe_output(neigh=[["192.0.2.20", MAC_GUEST, "eth0"], ["192.0.2.10", MAC_OTHER, "eth0"]]), CIDRS)}}
         hosts = {"node-a": {"addresses": ["192.0.2.10"], "macs": [MAC_HOST]}, "cloud-1": {"addresses": ["192.0.2.50"], "macs": []}}
         nodes, _, summary = n.merge(reads, hosts, {}, {})
         by = {x["id"]: x for x in nodes}
@@ -216,9 +222,15 @@ class MergeTests(unittest.TestCase):
         self.assertEqual((by["lan:segment-2:192.0.2.1"]["mac"], by["lan:segment-2:192.0.2.1"]["segment"]), (cloud_gw, "segment-2"))
         self.assertEqual(by["lan:192.0.2.10"]["host"], "node-a")
         self.assertIsNone(by["lan:segment-2:192.0.2.10"]["host"])  # same address in the VCN is someone else
-        self.assertEqual(by["lan:192.0.2.20"]["seen_from"], ["legacy", "node-b"])  # no gateway data: largest segment
+        # Review 2026-12-20: no gateway data is a provisional segment, kept visible but never merged or linked by address.
+        self.assertEqual(by["lan:192.0.2.20"]["seen_from"], ["node-b"])
+        legacy = by["lan:unverified-3:192.0.2.10"]
+        self.assertEqual((legacy["host"], legacy["segment_proven"], legacy["seen_from"]), (None, False, ["legacy"]))
+        self.assertTrue(by["lan:192.0.2.10"]["segment_proven"])
+        self.assertEqual(by["lan:unverified-3:192.0.2.20"]["mac"], MAC_GUEST)
         self.assertEqual([(s["id"], s["observers"], s["basis"]) for s in summary["segments"]],
-                         [("lan", ["legacy", "node-a", "node-b"], "default_gateway_mac"), ("segment-2", ["cloud-1"], "default_gateway_mac")])
+                         [("lan", ["node-a", "node-b"], "default_gateway_mac"), ("segment-2", ["cloud-1"], "default_gateway_mac"),
+                          ("unverified-3", ["legacy"], "unknown_gateway_provisional")])
 
     def test_nas_is_configured_not_onboarded(self):
         # 0.16.2 live regression: the configured NAS (not in core.HOSTS) was counted as onboarded.

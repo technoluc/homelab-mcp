@@ -231,7 +231,8 @@ def _segments(reads):
     """observer -> {dev: segment, None: the observer's own default segment}, and segment -> observers.
     A segment is the default gateway's MAC: hosts behind the same router share it, a cloud VCN with the
     same CIDR does not. An interface without a default route is its own segment (observer/dev). An
-    observer without gateway data joins the largest known segment (its neighbours were merged before 0.16.4)."""
+    observer without gateway data gets a provisional segment of its own ("unknown:<observer>"): its
+    neighbours stay visible, but are never merged with, or linked by address to, a proven segment."""
     segment_of, observers_of = {}, {}
     for observer, r in sorted(reads.items()):
         if not isinstance(r, dict) or "error" in r:
@@ -247,13 +248,10 @@ def _segments(reads):
         segment_of[observer] = mapping
         for seg in set(mapping.values()):
             observers_of.setdefault(seg, set()).add(observer)
-    largest = sorted(observers_of, key=lambda g: (-len(observers_of[g]), g))
-    for observer, r in sorted(reads.items()):
-        if not isinstance(r, dict) or "error" in r or observer not in segment_of or segment_of[observer]:
-            continue
-        default = largest[0] if largest else "assumed"
-        segment_of[observer] = {None: default}
-        observers_of.setdefault(default, set()).add(observer)
+    for observer, mapping in segment_of.items():
+        if not mapping:
+            mapping[None] = "unknown:" + observer
+            observers_of[mapping[None]] = {observer}
     return segment_of, observers_of
 
 def merge(network, hosts, guests, onboarded_addresses):
@@ -306,8 +304,10 @@ def merge(network, hosts, guests, onboarded_addresses):
     for cidr, authorised in sorted(routed.items()):
         nodes.append({"id": "subnet:" + cidr, "kind": "lan_subnet", "name": cidr, "authorised": authorised})
     segment_of, observers_of = _segments(reads)
-    order = sorted(observers_of, key=lambda g: (-len(observers_of[g]), g))
-    label = {g: ("lan" if i == 0 else "segment-" + str(i + 1)) for i, g in enumerate(order)}
+    # Proven segments first (largest = "lan"); provisional ones last and labelled as such.
+    order = sorted(observers_of, key=lambda g: (g.startswith("unknown:"), -len(observers_of[g]), g))
+    label = {g: ("lan" if i == 0 and not g.startswith("unknown:") else
+                 ("unverified-" if g.startswith("unknown:") else "segment-") + str(i + 1)) for i, g in enumerate(order)}
     host_segment = {o: segs[None] for o, segs in segment_of.items() if None in segs}
     neighbours = {}
     for observer, r in sorted(reads.items()):
@@ -324,11 +324,11 @@ def merge(network, hosts, guests, onboarded_addresses):
     for (seg, ip), n in sorted(neighbours.items(), key=lambda x: (order.index(x[0][0]) if x[0][0] in order else 0, ipaddress.IPv4Address(x[0][1]))):
         named = by_addr.get(ip)
         # An address names a host only on that host's own segment (same CIDR on another network is someone else).
-        if named and host_segment.get(named, seg) != seg:
+        if named and (host_segment.get(named, seg) != seg or seg.startswith("unknown:")):
             named = None
         host = named or by_mac.get(n["mac"])
         guest = guests.get(n["mac"])
-        alias = (onboarded_addresses.get(ip) if seg == (order[0] if order else None) else None) or _onboarded(host)
+        alias = (onboarded_addresses.get(ip) if label.get(seg) == "lan" else None) or _onboarded(host)
         management = ("onboarded" if alias else "configured" if host else
                       guest[2] if guest and guest[2] in counts else "discovered")
         counts[management] += 1
@@ -336,7 +336,8 @@ def merge(network, hosts, guests, onboarded_addresses):
         nid = "lan:" + ip if seg_label == "lan" else "lan:" + seg_label + ":" + ip
         nodes.append({"id": nid, "kind": "lan_neighbour", "name": guest[1] if guest else host, "host": host,
                       "onboarded_alias": alias, "address": ip, "mac": n["mac"], "seen_from": n["seen_from"],
-                      "segment": seg_label, "guest": guest[0] if guest else None, "management": management})
+                      "segment": seg_label, "segment_proven": not seg.startswith("unknown:"),
+                      "guest": guest[0] if guest else None, "management": management})
         if host:
             edges.append({"from": nid, "to": "host:" + host, "kind": "lan_identity",
                           "confidence": "address_match" if named == host else "mac_match",
@@ -345,7 +346,8 @@ def merge(network, hosts, guests, onboarded_addresses):
             edges.append({"from": nid, "to": guest[0], "kind": "lan_guest_identity", "confidence": "mac_match",
                           "source": "ip neigh + pve guest config hwaddr", "host": host})
     segments = [{"id": label[g], "observers": sorted(observers_of[g]),
-                 "basis": "default_gateway_mac" if g.startswith("gw:") else "observer_interface"} for g in order]
+                 "basis": "default_gateway_mac" if g.startswith("gw:") else
+                 "unknown_gateway_provisional" if g.startswith("unknown:") else "observer_interface"} for g in order]
     summary = {"status": network.get("status", "not_configured"),
                "hosts_read": sum(1 for r in reads.values() if "error" not in r),
                "hosts_failed": sum(1 for r in reads.values() if "error" in r),
@@ -354,6 +356,7 @@ def merge(network, hosts, guests, onboarded_addresses):
                "subnet_routes": len(routed), "address_mac_conflicts": conflicts, "management": counts,
                "segments": segments,
                "note": "Seen in Tailscale status or ARP/neighbour tables of managed hosts, inside authorised subnets only; "
-                       "neighbours are grouped per network segment (default gateway MAC), so equal subnets on different networks do not mix. "
+                       "neighbours are grouped per network segment (default gateway MAC), so equal subnets on different networks do not mix; an observer without gateway data has a provisional segment (unverified-N): "
+                       "its neighbours are listed but only linked to hosts by MAC, never by address. "
                        "discovered = neither configured nor onboarded; no access, identity or reachability implied."}
     return nodes, edges, summary

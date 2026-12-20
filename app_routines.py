@@ -330,6 +330,8 @@ def resolve(app_uuid):
     hosts = [h for h, u in batch_ops.COOLIFY_SERVERS.items() if u == match[0].get("server_uuid") and core.managed_host(h)]
     if len(hosts) != 1:
         raise ValueError("The application's server is not a managed host")
+    if batch_ops.COOLIFY_SERVERS.confirm(hosts[0]) != match[0].get("server_uuid"):
+        raise ValueError("The application's server is not a managed host")
     return hosts[0], str(match[0].get("name"))[:200], match[0]["kind"]
 
 
