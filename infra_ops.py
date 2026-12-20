@@ -517,15 +517,22 @@ def host_observations(host):
     at most 3 per host: the 3-read Docker chain stays the critical path). source() never raises, so values, keys and
     error reporting equal the sequential form; only timestamps differ."""
     def docker_chain():
+        if core.docker_absent(host):
+            # A managed host without Docker: nothing to inventory, not a failed read.
+            now=int(time.time())
+            return tuple({"source":name,"status":"not_applicable","reason":"docker_not_installed","items":[],"started_at":now,"observed_at":now}
+                         for name in ("docker.inspect","docker.image.inspect","docker.network.ls"))
         docker=source("docker.inspect",lambda:docker_inventory(host))
         images=source("docker.image.inspect",lambda:image_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.image.inspect","status":"unknown","reason":"Docker inventory unavailable","started_at":int(time.time()),"observed_at":int(time.time())}
         networks=source("docker.network.ls",lambda:network_inventory(host,docker["items"])) if docker["status"]=="ok" else {"source":"docker.network.ls","status":"unknown","reason":"Docker inventory unavailable"}
         return docker,images,networks
     r=diagnostics.read_parallel({
         "docker":docker_chain,
-        "swarm":lambda:source("docker.swarm.manager_projection",lambda:swarm_inventory(host)),
+        "swarm":lambda:({"source":"docker.swarm.manager_projection","status":"not_applicable","reason":"docker_not_installed","state":"inactive","manager":False,"nodes":[],"items":[],"started_at":int(time.time()),"observed_at":int(time.time())}
+                        if core.docker_absent(host) else source("docker.swarm.manager_projection",lambda:swarm_inventory(host))),
         "mounts":lambda:source("linux.mountinfo+fstab",lambda:mount_inventory(host)),
-        "proxy":lambda:source("traefik.projected_config",lambda:proxy_inventory(host)),
+        "proxy":lambda:({"source":"traefik.projected_config","status":"not_applicable","reason":"docker_not_installed","items":[],"started_at":int(time.time()),"observed_at":int(time.time())}
+                        if core.docker_absent(host) else source("traefik.projected_config",lambda:proxy_inventory(host))),
         "systemd":lambda:source("systemd.list_units",lambda:systemd_inventory(host)),
     },max_workers=3)
     docker,images,networks=r["docker"]

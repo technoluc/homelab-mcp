@@ -7,6 +7,7 @@ import contextvars
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 import diagnostics
 
@@ -118,6 +119,23 @@ class InfraHostObservationTests(unittest.TestCase):
                 parallel, sequential = self.run_both(**kw)
                 self.assertEqual(list(parallel), list(sequential))
                 self.assertEqual(self.strip(parallel), self.strip(sequential))
+
+    def test_host_without_docker_is_not_applicable_not_degraded(self):
+        # 0.16.2 live: an onboarded host without Docker made infra_refresh partial (docker unknown).
+        import infra_ops
+        import core
+        def no_docker_read(*a, **k):
+            raise AssertionError("no Docker read on a host without Docker")
+        with patch.object(core, "docker_absent", return_value=True), \
+                patch.object(infra_ops, "docker_inventory", no_docker_read), \
+                patch.object(infra_ops, "swarm_inventory", no_docker_read), \
+                patch.object(infra_ops, "proxy_inventory", no_docker_read), \
+                patch.object(infra_ops, "mount_inventory", lambda h: {"status": "ok", "items": []}), \
+                patch.object(infra_ops, "systemd_inventory", lambda h: {"status": "ok", "items": []}):
+            obs = infra_ops.host_observations("node-b")
+        for key in ("docker", "images", "networks", "swarm", "proxy"):
+            self.assertEqual((obs[key]["status"], obs[key]["reason"]), ("not_applicable", "docker_not_installed"), key)
+        self.assertEqual(obs["mounts"]["status"], "ok")
 
     def test_independent_reads_overlap_the_docker_chain(self):
         import contextlib

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.3
+
+Hotfix from the live acceptance of 0.16.2 on the test VM. No tool name, schema, description, risk class or approval route changed.
+
+- Docker access probe on onboarded hosts: the probe ran as a `docker` command, which the SSH layer routes back through the same access check. With an empty cache that recursed, and each level ran its own SSH call (live: about 215 logins in 3 minutes on a host without Docker). The probe now runs through `sh`, holds a per-host lock and makes exactly one SSH call per host per 5 minutes. A host without Docker is reported as such and never falls back to sudo; a failed probe is not cached and never triggers sudo.
+- Infrastructure snapshot: a managed host without Docker reports its Docker, image, network, Swarm and proxy reads as `not_applicable` (`docker_not_installed`) instead of failed reads, so the overall status no longer degrades.
+- Network discovery: the configured NAS (and Proxmox nodes) are `configured`, not `onboarded`; a verified onboarded host found by address or MAC now carries its `onboarded_alias`.
+
 ## 0.16.2
 
 Host parity (owner principle and approval of 2026-12-19): a verified onboarded host is a managed host like a configured one. No tool name, input schema, annotation, risk class or approval route changed; three reviewed tool descriptions (list_servers, ssh_exec, sudo_exec).

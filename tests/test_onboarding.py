@@ -540,16 +540,21 @@ class ExistingToolsTests(Base):
         with patch.object(core, '_run', return_value={'exit_code': 0, 'output': '27.3.1\n'}) as probe:
             core._DOCKER_ACCESS.clear()
             self.assertFalse(core.docker_needs_sudo('fresh-vm'))  # daemon reachable as the account: plain docker
-            self.assertEqual(probe.call_args.args[1], ['docker', 'version', '--format', '{{.Server.Version}}'])
+            self.assertEqual(probe.call_args.args[1], core.DOCKER_PROBE)
             self.assertNotIn('elevate', probe.call_args.kwargs)
             stages, programs, elevate = readonly_exec.plan('fresh-vm', 'docker ps')
             self.assertEqual((programs, elevate), (['docker'], False))
             readonly_exec.plan('fresh-vm', 'id', container='app')
-        for denied in ({'exit_code': 1, 'output': 'permission denied while trying to connect to the Docker daemon socket'},
-                       {'exit_code': 0, 'output': ''}):
-            with patch.object(core, '_run', return_value=denied):
+        for result, needs in (({'exit_code': 1, 'output': 'permission denied while trying to connect to the Docker daemon socket'}, True),
+                              ({'exit_code': 127, 'output': ''}, False)):  # not installed: never fall back to sudo
+            with patch.object(core, '_run', return_value=result):
                 core._DOCKER_ACCESS.clear()
-                self.assertTrue(core.docker_needs_sudo('fresh-vm'))  # in the group or not: no access -> central sudo
+                self.assertIs(core.docker_needs_sudo('fresh-vm'), needs)
+        with patch.object(core, '_run', side_effect=OSError('ssh down')):
+            core._DOCKER_ACCESS.clear()
+            self.assertFalse(core.docker_needs_sudo('fresh-vm'))
+            self.assertNotIn('fresh-vm', core._DOCKER_ACCESS)  # no result, no cached claim
+
         core._DOCKER_ACCESS.clear()
         with patch.object(core, 'run', return_value={'exit_code': 0, 'output': 'a' * 64}):
             self.assertEqual(core.prepare('fresh-vm', 'a' * 64, 'restart')['host'], 'fresh-vm')  # same container card
@@ -560,6 +565,22 @@ class ExistingToolsTests(Base):
         self.assertFalse(core.managed_host('fresh-vm'))
         with self.assertRaisesRegex(ValueError, 'Unknown host'):
             core.ssh_target('fresh-vm')
+
+    def test_docker_probe_is_one_ssh_call_through_the_real_transport(self):
+        # 0.16.2 live regression: the probe ran as argv 'docker', _run asked docker_needs_sudo again -> recursion
+        # and an SSH storm. Through the real _run, one probe must be exactly one SSH call, then cached.
+        self.onboard()
+        for remote, needs in (("exit 127", False), ("echo 'permission denied'; exit 1", True), ("echo 27.3.1", False)):
+            calls = []
+            def fake_ssh(host, args, remote=remote):
+                calls.append(list(args))
+                return ['sh', '-c', remote]
+            core._DOCKER_ACCESS.clear()
+            with patch.object(core, 'ssh_command', side_effect=fake_ssh):
+                self.assertIs(core.docker_needs_sudo('fresh-vm'), needs, remote)
+                self.assertIs(core.docker_needs_sudo('fresh-vm'), needs)  # cached
+            self.assertEqual(calls, [core.DOCKER_PROBE], remote)
+        core._DOCKER_ACCESS.clear()
 
     def test_address_choice_follows_the_central_diagnostic_policy(self):
         # Review L1 (v0.14): onboarding uses the same DIAGNOSTIC_CIDRS policy as every probe.

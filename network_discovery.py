@@ -205,6 +205,13 @@ def address_of(peer, magic_dns):
     return (v4 or peer["ips"])[0]
 
 
+
+def _onboarded(host):
+    """The alias when `host` is a verified onboarded host; configured hosts (SSH, NAS, Proxmox) win."""
+    if not host or host in core.HOSTS or host in core.NAS_HOSTS or host in core.PVE_HOSTS:
+        return None
+    return host if core.onboarded_entry(host) is not None else None
+
 def merge(network, hosts, guests, onboarded_addresses):
     """Fold the reads into topology nodes and edges, each with its management state.
 
@@ -235,9 +242,8 @@ def merge(network, hosts, guests, onboarded_addresses):
                 cur["self_of"] = observer
     for key, p in sorted(peers.items()):
         host = p["self_of"] or next((by_addr[i] for i in p["ips"] if i in by_addr), None)
-        alias = next((onboarded_addresses[x] for x in [p.get("dns_name"), *p["ips"]] if x and x in onboarded_addresses), None)
-        management = ("onboarded" if alias or (host and host not in core.HOSTS) else
-                      "configured" if host else "discovered")
+        alias = next((onboarded_addresses[x] for x in [p.get("dns_name"), *p["ips"]] if x and x in onboarded_addresses), None) or _onboarded(host)
+        management = "onboarded" if alias else "configured" if host else "discovered"
         counts[management] += 1
         nid = "tailscale:" + key
         short = (p.get("dns_name") or "").split(".")[0] or p.get("hostname")
@@ -268,8 +274,8 @@ def merge(network, hosts, guests, onboarded_addresses):
     for ip, n in sorted(neighbours.items(), key=lambda x: ipaddress.IPv4Address(x[0])):
         host = by_addr.get(ip) or by_mac.get(n["mac"])
         guest = guests.get(n["mac"])
-        alias = onboarded_addresses.get(ip)
-        management = ("onboarded" if alias or (host and host not in core.HOSTS) else "configured" if host else
+        alias = onboarded_addresses.get(ip) or _onboarded(host)
+        management = ("onboarded" if alias else "configured" if host else
                       guest[2] if guest and guest[2] in counts else "discovered")
         counts[management] += 1
         nid = "lan:" + ip

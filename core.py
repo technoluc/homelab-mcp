@@ -87,25 +87,39 @@ def password_sudo_host(host):
     except ValueError:
         return False
 
-_DOCKER_ACCESS={}  # onboarded alias -> (expires, account reaches the Docker daemon without sudo)
+_DOCKER_ACCESS={}  # onboarded alias -> (expires, docker through sudo, docker not installed)
+_DOCKER_PROBE_LOCKS={}
 DOCKER_ACCESS_TTL=300
+# Through sh, never as argv 'docker': _run routes argv 'docker' back through docker_needs_sudo (0.16.2 recursion).
+DOCKER_PROBE=['sh','-c','command -v docker >/dev/null 2>&1 || exit 127; docker version --format "{{.Server.Version}}"']
 
 def docker_needs_sudo(host):
     """Configured hosts: owner configuration. Verified onboarded hosts: the account's real access, proven by
-    asking the daemon itself (`docker version` without sudo, cached), not by group membership: a group can be
-    stale for the session, rootless or socket permissions can differ. Reaches it -> plain docker, else sudo."""
+    asking the daemon itself as the account (one SSH call per host per TTL, cached), not by group membership.
+    Daemon reached -> plain docker; Docker not installed or the probe could not run -> plain docker (the call
+    reports that itself, never a sudo attempt); installed but not reachable as the account -> sudo."""
     if host in DOCKER_SUDO_HOSTS: return True
     if host in HOSTS or onboarded_entry(host) is None: return False
-    now=time.time()
-    cached=_DOCKER_ACCESS.get(host)
-    if cached is None or cached[0]<now:
+    lock=_DOCKER_PROBE_LOCKS.setdefault(host,threading.Lock())
+    with lock:
+        now=time.time()
+        cached=_DOCKER_ACCESS.get(host)
+        if cached is not None and cached[0]>=now:
+            return cached[1]
         try:
-            r=_run(host,['docker','version','--format','{{.Server.Version}}'],timeout=15)
-            direct=r.get('exit_code')==0 and bool(str(r.get('output','')).strip())
+            r=_run(host,DOCKER_PROBE,timeout=15)
         except Exception:
-            direct=False
-        cached=_DOCKER_ACCESS[host]=(now+DOCKER_ACCESS_TTL,direct)
-    return not cached[1]
+            return False  # not cached: no SSH result, so no claim about access
+        code=r.get('exit_code')
+        needs=not (code==127 or (code==0 and bool(str(r.get('output','')).strip())))
+        _DOCKER_ACCESS[host]=(now+DOCKER_ACCESS_TTL,needs,code==127)
+        return needs
+
+def docker_absent(host):
+    """True only when the access probe proved that a verified onboarded host has no Docker CLI."""
+    docker_needs_sudo(host)
+    cached=_DOCKER_ACCESS.get(host)
+    return bool(cached and cached[2])
 
 def managed_host(host):
     """v0.16 host parity: a configured managed host or a verified onboarded host. Every tool that works on
