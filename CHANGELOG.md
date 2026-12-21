@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.1
+
+Independent review fixes for the Coolify application lifecycle. No tool name, schema, description, risk class or approval route changed; no extra cards.
+
+- `coolify_app_clone` re-reads the source application right before cloning (repository, branch, build pack, domains, environment, scheduled tasks, volumes, data-related keys, secret count) and stops with `blocked_scope_changed`, nothing created, when it no longer matches the card.
+- `coolify_app_delete` compares the whole approved scope again before deleting (placement, domains, build pack, volumes, scheduled tasks) and requires the exact approved backup to still be a verified backup; a newer backup does not stand in for it. A changed runtime status alone does not block.
+- `coolify_app_configure` with `settings`: a requested setting that Coolify does not return can no longer end as `configured_verified` or `deployed_verified`; the job ends `configured_unverified` or `deployed_unverified` and names the fields.
+
 ## 0.17.0
 
 Coolify application lifecycle for Git applications (owner approval 2026-12-21; design: docs/design/v0.17-coolify-app-lifecycle.md). Uses the official Coolify REST API with the existing provisioning credential; the built-in Coolify MCP server stays off.
