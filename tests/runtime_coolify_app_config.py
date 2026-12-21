@@ -93,6 +93,20 @@ class PrepareTests(Base):
                 c.prepare(APP, **kwargs)
         self.api.assert_not_called()
 
+    def test_non_secret_switches_with_a_secret_word_in_their_name(self):
+        # 0.16.6 deploy: HOMELAB_SECRET_SINKS=host_credstore was refused as "looks secret". Only the fixed
+        # vocabulary passes; anything else under such a name stays refused.
+        for key, ok, bad in (("HOMELAB_SECRET_SINKS", "host_credstore", "hunter2"),
+                             ("CLOUDFLARE_API_TOKEN_SOURCE", "env", "abc123"),
+                             ("ARCANE_INVENTORY_SECRET_SOURCE", "file", "x" * 40)):
+            self.assertTrue(c.non_secret_switch(key, ok), key)
+            self.assertFalse(c.non_secret_switch(key, bad), key)
+        self.assertTrue(c.non_secret_switch("HOMELAB_SECRET_SINKS", ""))
+        self.assertFalse(c.non_secret_switch("CLOUDFLARE_API_TOKEN", "env"))
+        self.observe.return_value = app([])
+        with self.assertRaisesRegex(ValueError, "looks secret"):
+            c.prepare(APP, set_env={"HOMELAB_SECRET_SINKS": "s3cr3t-value"})
+
     def test_unset_missing_and_noop_refused(self):
         self.observe.return_value = app([row("TZ", "UTC", matches=True)])
         with self.assertRaises(ValueError):

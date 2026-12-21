@@ -5,6 +5,7 @@
 Phase 8 preparation. No tool name, schema, description, risk class or approval route changed.
 
 - The Cloudflare API token for `prepare_secret_delivery` can come from the Coolify secret `CLOUDFLARE_API_TOKEN` (`CLOUDFLARE_API_TOKEN_SOURCE=env`, entered with `coolify_app_secret_link`) instead of a file placed over SSH. The file stays the default.
+- `coolify_app_configure` accepts owner switches whose name holds a secret word but whose value is a fixed vocabulary (`HOMELAB_SECRET_SINKS` with known sink names, `*_SECRET_SOURCE`/`*_TOKEN_SOURCE` with `env` or `file`), so activating phase 7 is one deploy card instead of a secret link plus a card. Any other value under such a name is still refused.
 - `CLOUDFLARE_API_TOKEN` and `ARCANE_INVENTORY_API_KEY` values are redacted from stored job output like the other server secrets.
 
 ## 0.16.6
