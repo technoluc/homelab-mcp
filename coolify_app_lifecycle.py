@@ -26,7 +26,7 @@ BUILD_PACKS = ("nixpacks", "railpack", "static", "dockerfile", "dockercompose")
 SOURCES = ("public", "github_app", "deploy_key")
 CREATE_PATH = {"public": "/applications/public", "github_app": "/applications/private-github-app",
                "deploy_key": "/applications/private-deploy-key"}
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .:@_-]{0,99}\Z")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .:@_-]{2,99}\Z")  # Coolify: min 3
 REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]{1,100}/(?!\.{1,2}\Z)[A-Za-z0-9_.-]{1,100}\Z")
 SSH_REPO = re.compile(r"git@[A-Za-z0-9.-]{1,253}:[A-Za-z0-9_./-]{1,200}\Z")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
@@ -34,6 +34,7 @@ PORTS = re.compile(r"[0-9]{1,5}(,[0-9]{1,5}){0,15}\Z")
 DEPLOY_ACTIVE = ("pending", "running")
 DEPLOY_DONE = ("succeeded", "failed", "cancelled")
 SECRET_WAIT = 600  # seconds the job waits for the owner's secret links
+VERIFY_WAIT = 300  # seconds to wait for a healthy container and working HTTPS after a deployment
 DELETE_WAIT = 180  # seconds the job waits for Coolify to finish a delete
 
 # Fields of PATCH /applications/{uuid} in Coolify 4.7.13 (plus create-only
@@ -82,6 +83,15 @@ DATA_KEY = re.compile(r"(?:^|_)(?:DATABASE|DB|POSTGRES|PG|MYSQL|MARIADB|MONGO|MO
 
 # ---------- validation ----------
 
+DESCRIPTION_EXTRA = set(" \t\n\r-_.,!?()'\"+=*@/&")
+
+
+def coolify_description(v):
+    """Coolify 4.7.13 ValidationPatterns::DESCRIPTION_PATTERN (letters, marks, digits, whitespace and - _ . , ! ? ( ) ' " + = * @ / &), max 255."""
+    import unicodedata
+    return len(v) <= 255 and all(c.isalnum() or c in DESCRIPTION_EXTRA or unicodedata.category(c)[0] in "LMN" for c in v)
+
+
 def check_settings(settings, forbid=frozenset()):
     """Validate a settings object by Coolify's field types; returns a sorted copy."""
     if settings is None:
@@ -108,6 +118,8 @@ def check_settings(settings, forbid=frozenset()):
             raise ValueError("Unknown Coolify application field " + repr(k)[:60])
         if not ok:
             raise ValueError("Invalid value type for " + k)
+        if k == "description" and v and not coolify_description(v):
+            raise ValueError("description: at most 255 characters; Coolify allows letters, digits, spaces and - _ . , ! ? ( ) ' \" + = * @ / & only")
         if core.redact(json.dumps(v, ensure_ascii=False)) != json.dumps(v, ensure_ascii=False):
             raise ValueError(k + " seems to contain a secret (password/token=, --password, URL credentials or a private key). "
                              "Put the secret in an env var via secret_keys and reference it instead")
@@ -140,7 +152,7 @@ def check_secret_keys(keys, env):
 
 def check_name(name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
-        raise ValueError("Name: 1-100 characters, letters, digits, space . : @ _ -")
+        raise ValueError("Name: 3-100 characters, letters, digits, space . : @ _ -")
     return name
 
 
@@ -439,6 +451,9 @@ def make_clone(app_uuid, name, domains, host, destination_uuid, environment_uuid
                 if e["uuid"] == environment_uuid]
         if len(envs) != 1:
             raise ValueError("Unknown target environment; use coolify_list_targets")
+        environment = envs[0]["name"]
+    else:
+        environment = None
     name_free(name)
     hosts = requested_hosts(domains, settings)
     free_domains(t["server_uuid"], hosts)
@@ -455,7 +470,7 @@ def make_clone(app_uuid, name, domains, host, destination_uuid, environment_uuid
                            "git_branch": r.get("git_branch"), "domains": s["domains"],
                            "environment_uuid": s.get("environment_uuid"),
                            "repository": core.redact(strip_userinfo(r.get("git_repository")) or "")},
-            "environment_uuid": environment_uuid, "domains": domains, "domain_hosts": hosts, "branch": branch,
+            "environment_uuid": environment_uuid, "environment": environment, "domains": domains, "domain_hosts": hosts, "branch": branch,
             "settings": settings, "security_fields": flags(settings), "env": env, "secret_keys": secret_keys,
             "clone_volumes": clone_volumes, "volumes": vols, "scheduled_tasks": tasks,
             "keep_scheduled_tasks": keep_scheduled_tasks, "auto_deploy": auto_deploy, "shared_data_keys": data,
@@ -586,7 +601,7 @@ def review(action_id, envelope):
             a = p["source_app"]
             lines += [f"Kloon van: {a['name']} ({a['uuid']}) op {a['host']}", f"Bron: {a['repository']} · branch {p['branch']} · build {a['build_pack']}"]
             if p["environment_uuid"]:
-                lines.append(f"Verplaatsen naar omgeving: {p['environment_uuid']}")
+                lines.append(f"Verplaatsen naar omgeving: {p.get('environment') or ''} ({p['environment_uuid']})")
             lines.append(f"Geheimen: {p['copied_secret_count']} verborgen waarden worden binnen Coolify gekopieerd (nooit getoond)")
             if p["shared_data_keys"]:
                 lines.append("LET OP data: de kloon gebruikt dezelfde " + ", ".join(p["shared_data_keys"])
@@ -741,22 +756,26 @@ def verify_runtime(details, uuid, host, hosts, unreadable=()):
     """(exit code, outcome, text). Four separate findings: container health (Coolify health check), reachability
     per domain, expected authentication, and application verification (internal health check or a 2xx answer).
     An expected authentication redirect or prompt is never a failure."""
-    status = "unknown"
-    for _ in range(12):  # Coolify needs a moment after the deployment to report container health
+    # Coolify can still report the container of the previous deployment, and the TLS certificate for a new
+    # domain may arrive later: read both again until verified or VERIFY_WAIT, then judge the last reading.
+    for attempt in range(max(1, VERIFY_WAIT // 5)):
+        if attempt:
+            time.sleep(5)
         try:
             status = str(cac.observe(uuid)["status"])
         except (ValueError, RuntimeError):
             status = "unknown"
-        if status in ("running:healthy", "running:unhealthy") or not status.startswith("running"):
+        http = probe_domains(host, hosts)
+        container = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or (status != "unknown" and not status.startswith("running"))
+                     else "unknown" if status == "unknown" else "running_no_health_check")
+        application = ("verified_internal_health_check" if container == "healthy" else
+                       "verified_http" if "ok" in http.values() else "not_verified")
+        if (application != "not_verified" and container in ("healthy", "running_no_health_check")
+                and all(c in ("ok", "auth_redirect", "auth_required") for c in http.values())):
             break
-        time.sleep(5)
-    http = probe_domains(host, hosts)
-    container = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or (status != "unknown" and not status.startswith("running"))
-                 else "unknown" if status == "unknown" else "running_no_health_check")
-    application = ("verified_internal_health_check" if container == "healthy" else
-                   "verified_http" if "ok" in http.values() else "not_verified")
     details.update(app_status=status, container=container, runtime=container, http=http, application=application,
-                   authentication=sorted(h for h, c in http.items() if c in ("auth_redirect", "auth_required")))
+                   authentication=sorted(h for h, c in http.items() if c in ("auth_redirect", "auth_required")),
+                   verify_attempts=attempt + 1)
     text = ("container " + status + (", HTTP " + ", ".join(f"{h} {c}" for h, c in http.items()) if http else ", no domains")
             + ", application " + application.replace("_", " "))
     if container == "unhealthy" or "unhealthy" in http.values():
@@ -933,7 +952,9 @@ def execute(action_id, envelope):
         details["configured"] = True
     except provision.ApiError as e:
         details["api_status"] = e.status
-        hint = " The Coolify API token may lack the required permission." if e.status in (401, 403) else ""
+        hint = (" The Coolify API token may lack the required permission." if e.status in (401, 403) else
+                " Coolify rejected a field value (validation); it does not say which. Check the text fields on the card against"
+                " Coolify's rules and prepare a new card." if e.status == 422 else "")
         made = "app_uuid" in details
         return result(1, ("Application " + details["app_uuid"] + " was created, but " if made else "Nothing created: ")
                       + "Coolify refused step " + details.get("failed_step", "?") + (f" (HTTP {e.status})" if e.status else "")
