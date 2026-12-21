@@ -123,38 +123,67 @@ class WriterScriptTests(unittest.TestCase):
 
 
 class PasswordSudoWrapperTests(unittest.TestCase):
-    """Phase 7: on password-sudo hosts only the password line reaches sudo -S; the secret goes to the writer.
-    The fake sudo behaves like sudo-rs and classic sudo: -k never caches (so sudo -n always fails), -S reads one
-    line per attempt and retries on further lines after a wrong password (3 tries)."""
+    """Phase 7: on password-sudo hosts sudo's stdin only ever holds the password line; the secret reaches the root
+    writer through a FIFO. The fake sudo behaves like sudo-rs and classic sudo: -k never caches, -S reads one line
+    per attempt and retries on further lines after a wrong password (3 tries); everything it reads is recorded."""
 
-    def run_wrapper(self, password, payload=b'synthetic-secret-line\n'):
+    SECRET = b'synthetic-secret-line'
+
+    def run_wrapper(self, password, mode='password'):
         d = Path(self.enterContext(tempfile.TemporaryDirectory()))
         sudo = d / 'sudo'
         sudo.write_text('#!/bin/sh\nm="$MARK"\n'
                         '[ "$1" = -k ] && [ "$2" = -S ] && [ "$3" = -p ] && [ -z "$4" ] && [ "$5" = -- ] || exit 2\n'
-                        'shift 5; n=0\n'
+                        'shift 5; echo x >> "$m.calls"; call=$(wc -l < "$m.calls")\n'
+                        '[ "$MODE" = nopasswd ] && exec "$@"\n'
+                        'n=0\n'
                         'while :; do IFS= read -r pw || exit 1; printf "%s\\n" "$pw" >> "$m.seen"; '
+                        '[ "$MODE" = second_fails ] && [ "$call" -ge 2 ] && pw=refused; '
                         '[ "$pw" = right ] && exec "$@"; n=$((n+1)); [ $n -ge 3 ] && exit 1; done\n')
         sudo.chmod(0o700)
         out = d / 'written'
-        env = {**os.environ, 'PATH': str(d) + os.pathsep + os.environ['PATH'], 'MARK': str(d / 'mark')}
+        env = {**os.environ, 'PATH': str(d) + os.pathsep + os.environ['PATH'], 'MARK': str(d / 'mark'), 'MODE': mode,
+               'TMPDIR': str(d)}
         writer = 'cat > "$1"; echo STORED_VERIFIED'
         p = subprocess.run(['sh', '-c', ss.PASSWORD_SUDO_WRAPPER, writer, str(out)],
-                           input=password + b'\n' + payload, capture_output=True, timeout=10, env=env)
+                           input=password + b'\n' + self.SECRET + b'\nsecond-secret-line\n', capture_output=True,
+                           timeout=10, env=env)
         seen = (d / 'mark.seen').read_bytes() if (d / 'mark.seen').exists() else b''
+        self.assertEqual([x.name for x in d.iterdir() if x.name.startswith('tmp.')], [])  # FIFO dir removed
         return p, out, seen
+
+    def assert_sudo_never_saw_secret_data(self, seen):
+        self.assertNotIn(self.SECRET, seen)
+        self.assertNotIn(b'second-secret-line', seen)
 
     def test_secret_reaches_only_the_writer(self):
         p, out, seen = self.run_wrapper(b'right')
         self.assertEqual(p.stdout.decode().split()[-1], 'STORED_VERIFIED')
-        self.assertEqual(out.read_bytes(), b'synthetic-secret-line\n')
-        self.assertEqual(seen, b'right\n' * 2)  # check + writer; sudo -S saw only password lines
+        self.assertEqual(out.read_bytes(), self.SECRET + b'\nsecond-secret-line\n')
+        self.assertEqual(seen, b'right\n' * 2)  # check + writer; each sudo read only the password line
 
     def test_wrong_password_never_reads_the_secret(self):
         p, out, seen = self.run_wrapper(b'wrong')
         self.assertEqual(p.stdout.decode().split()[-1], 'REFUSED_SUDO')
         self.assertFalse(out.exists())
-        self.assertEqual(seen, b'wrong\n')  # the check got EOF after one line; the writer never ran
+        self.assertEqual(seen, b'wrong\n')  # retries got EOF: no further line to read
+        self.assert_sudo_never_saw_secret_data(seen)
+
+    def test_second_authentication_failing_never_reads_the_secret(self):
+        # the check passes, the writer's sudo refuses and retries: it still only ever has the password line
+        p, out, seen = self.run_wrapper(b'right', mode='second_fails')
+        self.assertNotIn('STORED_VERIFIED', p.stdout.decode())
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(out.exists())
+        self.assertEqual(seen, b'right\n' * 2)
+        self.assert_sudo_never_saw_secret_data(seen)
+
+    def test_nopasswd_sudo_gets_the_exact_secret_and_no_password(self):
+        # NOPASSWD: sudo reads nothing; the password line must not end up in front of the writer's data
+        p, out, seen = self.run_wrapper(b'right', mode='nopasswd')
+        self.assertEqual(p.stdout.decode().split()[-1], 'STORED_VERIFIED')
+        self.assertEqual(out.read_bytes(), self.SECRET + b'\nsecond-secret-line\n')
+        self.assertEqual(seen, b'')
 
     def test_no_cached_sudo_credential_is_needed(self):
         # sudo -k records no timestamp (sudo-rs, Ubuntu 26.04 default): the wrapper must not rely on sudo -n

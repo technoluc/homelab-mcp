@@ -102,15 +102,25 @@ got=$(sha256sum "$t") ; got=${got%% *}
 say STORED_VERIFIED 0
 '''
 
-# Password-sudo hosts (v0.16 phase 7): stdin is the sudo password line, then the writer's input. No cached
-# sudo credential: sudo -k never records one (sudo-rs, the Ubuntu 26.04 default, and classic sudo alike), so each
-# sudo gets the password line itself, the same single-shot route as every other elevated call. First a check
-# that sees only the password line (a wrong password ends at EOF, never reading the secret); then the writer,
-# fed the password line plus the rest of stdin: sudo -S reads exactly one line and leaves the rest to the child.
-# Runs as the account; printf is a builtin, so the password is never in an argv. $1.. go to the writer unchanged.
+# Password-sudo hosts (v0.16 phase 7): stdin is the sudo password line, then the writer's input. sudo's own stdin
+# only ever holds that one password line, so no sudo (wrong password, a second prompt, NOPASSWD) can read secret
+# data as a password attempt. The data reaches the root writer through a FIFO in a private 0700 directory: a kernel
+# pipe, never a file. No cached credential: sudo -k records none (sudo-rs, the Ubuntu 26.04 default, and classic
+# sudo). A first check with the password line alone tells a refused sudo apart. Runs as the account; printf is a
+# builtin, so the password is never in an argv. $1.. go to the writer unchanged.
 PASSWORD_SUDO_WRAPPER = r'''IFS= read -r p || { echo REFUSED_INPUT; exit 3; }
 printf '%s\n' "$p" | sudo -k -S -p '' -- true >/dev/null 2>&1 || { p=; echo REFUSED_SUDO; exit 3; }
-{ printf '%s\n' "$p"; cat; } | sudo -k -S -p '' -- sh -c "$0" sh "$@"
+f=$(mktemp -d) || { p=; echo REFUSED_INPUT; exit 3; }
+c=
+trap '[ -n "$c" ] && kill "$c" 2>/dev/null; rm -f "$f/in"; rmdir "$f"' EXIT
+mkfifo -m 0600 "$f/in" || { p=; echo REFUSED_INPUT; exit 3; }
+exec 3<&0
+cat <&3 >"$f/in" & c=$!
+exec 3<&-
+printf '%s\n' "$p" | sudo -k -S -p '' -- sh -c 'exec <"$1" || exit 3; shift; exec sh -c "$@"' sh "$f/in" "$0" sh "$@"
+r=$?; p=
+kill "$c" 2>/dev/null; wait "$c" 2>/dev/null; c=
+exit "$r"
 '''
 
 # Read: $1 dir, $2 name. Existence only; never the content.
