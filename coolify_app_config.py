@@ -92,6 +92,18 @@ def observe(app_uuid, want=None):
     return s
 
 
+def non_secret_switch(key, value):
+    """Owner switches whose name holds a secret word but whose value is a fixed, non-secret vocabulary."""
+    if not isinstance(value, str):
+        return False
+    if re.fullmatch(r"[A-Z0-9_]+_(?:SECRET|TOKEN)_SOURCE", key):
+        return value in ("env", "file")
+    if key == "HOMELAB_SECRET_SINKS":
+        import secret_sinks
+        return all(x in secret_sinks.TEMPLATES for x in filter(None, (p.strip() for p in value.split(","))))
+    return False
+
+
 def host_for(server_uuid):
     hosts = [h for h, u in COOLIFY_SERVERS.items() if u == server_uuid and core.managed_host(h)]
     if len(hosts) != 1:
@@ -203,7 +215,7 @@ def make_plan(app_uuid, set_env, unset, redeploy, timeout, settings=None):
         raise ValueError("A key can be set or unset once")
     for k, v in set_env.items():
         check_key(k)
-        if provision.SENSITIVE.search(k):
+        if provision.SENSITIVE.search(k) and not non_secret_switch(k, v):
             raise ValueError(k + " looks secret; never pass secret values in tool arguments. Set it in Coolify yourself")
         provision.config_literal(k, v)
     for k in unset:

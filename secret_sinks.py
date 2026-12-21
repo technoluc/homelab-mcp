@@ -45,7 +45,7 @@ PATH = '/approvals/sink/'
 MAX_VALUE = 4096
 NAME = re.compile(r'[a-z0-9][a-z0-9_.-]{0,63}\Z')
 OUTCOMES = ('stored_verified', 'stored_unverified', 'blocked_scope_changed', 'blocked_busy', 'refused_target', 'refused_input',
-            'input_mismatch', 'outcome_unknown')
+            'input_mismatch', 'outcome_unknown', 'refused_sudo')
 GENERATION = re.compile(r'[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}\Z')  # inode:mtime:size, metadata only
 LEASE_SECONDS = 120  # longer than one write (30 s); a lease left by a stopped process blocks until then
 
@@ -102,16 +102,25 @@ got=$(sha256sum "$t") ; got=${got%% *}
 say STORED_VERIFIED 0
 '''
 
-# Password-sudo hosts (v0.16 phase 7): stdin is the sudo password line, then the writer's input. Only the
-# first line ever reaches sudo -S (a wrong password ends at EOF of that one line, never reading the secret);
-# the writer then runs under sudo -n with the remaining stdin (a child of this shell, not exec: sudo's cached
-# credential is keyed on its parent process when there is no terminal). Runs as the account; printf is a builtin, so
-# the password is never in an argv. $1.. are passed to the writer unchanged.
+# Password-sudo hosts (v0.16 phase 7): stdin is the sudo password line, then the writer's input. sudo's own stdin
+# only ever holds that one password line, so no sudo (wrong password, a second prompt, NOPASSWD) can read secret
+# data as a password attempt. The data reaches the root writer through a FIFO in a private 0700 directory: a kernel
+# pipe, never a file. No cached credential: sudo -k records none (sudo-rs, the Ubuntu 26.04 default, and classic
+# sudo). A first check with the password line alone tells a refused sudo apart. Runs as the account; printf is a
+# builtin, so the password is never in an argv. $1.. go to the writer unchanged.
 PASSWORD_SUDO_WRAPPER = r'''IFS= read -r p || { echo REFUSED_INPUT; exit 3; }
-printf '%s\n' "$p" | sudo -k -S -p '' -v >/dev/null 2>&1 || { p=; echo REFUSED_SUDO; exit 3; }
-p=
-sudo -n true >/dev/null 2>&1 || { echo REFUSED_SUDO; exit 3; }
-sudo -n -- sh -c "$0" sh "$@"
+printf '%s\n' "$p" | sudo -k -S -p '' -- true >/dev/null 2>&1 || { p=; echo REFUSED_SUDO; exit 3; }
+f=$(mktemp -d) || { p=; echo REFUSED_INPUT; exit 3; }
+c=
+trap '[ -n "$c" ] && kill "$c" 2>/dev/null; rm -f "$f/in"; rmdir "$f"' EXIT
+mkfifo -m 0600 "$f/in" || { p=; echo REFUSED_INPUT; exit 3; }
+exec 3<&0
+cat <&3 >"$f/in" & c=$!
+exec 3<&-
+printf '%s\n' "$p" | sudo -k -S -p '' -- sh -c 'exec <"$1" || exit 3; shift; exec sh -c "$@"' sh "$f/in" "$0" sh "$@"
+r=$?; p=
+kill "$c" 2>/dev/null; wait "$c" 2>/dev/null; c=
+exit "$r"
 '''
 
 # Read: $1 dir, $2 name. Existence only; never the content.
@@ -126,7 +135,7 @@ echo REFUSED_TARGET
 
 _WORDS = {'STORED_VERIFIED': 'stored_verified', 'STORED_UNVERIFIED': 'stored_unverified',
           'BLOCKED_SCOPE_CHANGED': 'blocked_scope_changed', 'REFUSED_TARGET': 'refused_target',
-          'REFUSED_INPUT': 'refused_input', 'INPUT_MISMATCH': 'input_mismatch', 'REFUSED_SUDO': 'refused_target'}
+          'REFUSED_INPUT': 'refused_input', 'INPUT_MISMATCH': 'input_mismatch', 'REFUSED_SUDO': 'refused_sudo'}
 
 
 def enabled_sinks():
@@ -246,7 +255,7 @@ def deliver(sink, host, name, value, expect, generation=None):
         if core.password_sudo_host(host):
             password = core.sudo_password(host)
             if not password or '\n' in password or '\r' in password:
-                return 'refused_target'
+                return 'refused_sudo'
             r = core.run(host, ['sh', '-c', PASSWORD_SUDO_WRAPPER, WRITE_SCRIPT] + args, timeout=30,
                          input_data=password.encode() + b'\n' + payload, audit_label='secret_sink_write')
             password = None
@@ -393,6 +402,7 @@ OUTCOME_TEXT = {
     'blocked_busy': 'Er wordt al naar dit bestand geschreven. Er is niets geschreven; vraag later een nieuwe link aan.',
     'refused_target': 'De doellocatie is niet veilig (eigenaar, rechten of symlink). Er is niets geschreven.',
     'refused_input': 'De waarde is geweigerd. Er is niets geschreven.',
+    'refused_sudo': 'Sudo met het centrale wachtwoord werd op de host geweigerd. Er is niets geschreven.',
     'input_mismatch': 'De waarde kwam niet ongeschonden aan. Er is niets vervangen.',
     'outcome_unknown': 'Resultaat onbekend. Controleer het bestand op de host; niet automatisch opnieuw geprobeerd.',
 }

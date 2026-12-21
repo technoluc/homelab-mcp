@@ -167,7 +167,9 @@ Tunnel, fetched from the fixed host `api.cloudflare.com`). It is off unless the
 operator sets `CLOUDFLARE_ACCOUNT_ID` (32 hex characters), places an API token
 with only the Cloudflare Tunnel read permission in the server-side secret file
 `/run/secrets/homelab-inventory/cloudflare.api-token` (mode 0400, owned by the
-server user) and enables the `host_credstore` sink. Tool arguments only choose
+server user) or, with `CLOUDFLARE_API_TOKEN_SOURCE=env`, enters it as the Coolify
+secret `CLOUDFLARE_API_TOKEN` through `coolify_app_secret_link` (no SSH step; the
+value is redacted from every output), and enables the `host_credstore` sink. Tool arguments only choose
 a tunnel UUID within that account and a configured managed host. Manual entry
 with `secret_sink_link` remains the fallback.
 
