@@ -832,12 +832,17 @@ def coolify_app_configure(application_uuid:str,set:dict[str,str]|None=None,unset
 def coolify_service_status(host:str,service_uuid:str,include_configuration:bool=False)->dict:
     """Read service identity, runtime container status, image IDs and health; no mutation. With include_configuration, return scoped HTTPS component domains, configuration hashes and approved non-secret environment key names/verification only, never actual values. Compare with verified native configuration history; metadata evidence is not rollback verification. Unsupported configurations fail closed."""
     reads={'service':lambda:coolify_ops.service(service_uuid),'containers':lambda:coolify_ops.snapshot(host,service_uuid)}
-    if host in HOSTS and isinstance(service_uuid,str) and coolify_ops.UUID.fullmatch(service_uuid):
+    if core.managed_host(host) and isinstance(service_uuid,str) and coolify_ops.UUID.fullmatch(service_uuid):
         # v0.15 E2: two independent read-only lookups (Coolify metadata, stack containers), bounded parallel.
         result=diagnostics.read_parallel(reads,max_workers=2)
     else:
         # Unknown host or invalid UUID keeps the exact sequential path (same error, same audit rows).
         result={k:f() for k,f in reads.items()}
+    svc=result.get('service')
+    if isinstance(svc,dict) and 'server_uuid' in svc and core.managed_host(host):
+        # 0.16.5 acceptance: say when the service belongs to another Coolify server than this host's.
+        mapped=batch_ops.COOLIFY_SERVERS.get(host)
+        result['placement']='unmapped' if mapped is None else 'match' if mapped==svc['server_uuid'] else 'server_mismatch'
     if include_configuration:
         result['configuration']=coolify_provision.configuration_status(host,service_uuid)
     return result

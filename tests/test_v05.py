@@ -104,3 +104,11 @@ class V05Tests(unittest.TestCase):
             self.assertEqual(run.call_count,8)
         with patch.object(core,"run",side_effect=[projected("fixture",["docker","ps"],projection=core.ProjectedLines(str,65)),{"exit_code":0,"projection_complete":True,"projection_records":[]}]):
             with self.assertRaises(RuntimeError):co.snapshot("node-c","stack12345")
+
+
+class ServiceLookupTests(unittest.TestCase):
+    def test_unknown_service_is_named_not_a_generic_coolify_failure(self):
+        # 0.16.5 live acceptance: an unknown UUID surfaced as "Coolify command failed"; it is a normal lookup miss.
+        with patch.object(co, 'php_json', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Unknown Coolify service'):
+                co.service('fuv25d6wvhc9xmsd7x7t452x')
