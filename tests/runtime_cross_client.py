@@ -118,6 +118,14 @@ class CrossClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.call_tool("coolify_service_status", {"host": "not-configured", "service_uuid": uuid})
                 self.assertEqual(state["peak"], 1)
         self.assertEqual(result, {"service": {"uuid": uuid}, "containers": [{"host": "paas-1", "uuid": uuid}]})
+        # 0.16.5 acceptance: placement says whether the service is on this host's Coolify server.
+        mapped = self.server.batch_ops.COOLIFY_SERVERS["paas-1"]
+        for server_uuid, placement in ((mapped, "match"), ("z" * 24, "server_mismatch")):
+            with patch.object(self.server.coolify_ops, "service", return_value={"uuid": uuid, "server_uuid": server_uuid}), \
+                 patch.object(self.server.coolify_ops, "snapshot", return_value=[]):
+                async with self.client("claude-code") as client:
+                    r = (await client.call_tool("coolify_service_status", {"host": "paas-1", "service_uuid": uuid})).structured_content
+            self.assertEqual(r["placement"], placement)
 
     async def test_release_identity_separates_software_and_config(self):
         software = "0123456789abcdef0123456789abcdef01234567"

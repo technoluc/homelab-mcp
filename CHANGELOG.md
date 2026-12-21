@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.6
+
+Findings from the 0.16.5 live acceptance. No tool name, schema, description, risk class or approval route changed.
+
+- An unknown Coolify service UUID now says so (`Unknown Coolify service`) instead of the generic "Coolify command failed".
+- `coolify_service_status` reads onboarded hosts on the same bounded parallel path as configured hosts.
+- `coolify_service_status` adds `placement` (`match`, `server_mismatch` or `unmapped`), so a service on another Coolify server than the host's is visible instead of an empty container list.
+
 ## 0.16.5
 
 Host parity (owner review 2026-12-20). No tool name, schema, description, risk class or approval route changed.

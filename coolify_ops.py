@@ -76,7 +76,10 @@ def list_services():
 
 def service(uuid):
     valid_uuid(uuid)
-    return php_json(r'$s=\App\Models\Service::where("uuid",'+json.dumps(uuid)+r')->firstOrFail(); echo "MCP_JSON:".json_encode(["uuid"=>$s->uuid,"name"=>$s->name,"server"=>$s->server?->name,"server_uuid"=>$s->server?->uuid,"compose_hash"=>hash("sha256",(string)$s->docker_compose_raw),"applications"=>$s->applications()->orderBy("name")->pluck("name")->values(),"databases"=>$s->databases()->orderBy("name")->pluck("name")->values()],JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)."\n";')
+    r=php_json(r'$s=\App\Models\Service::where("uuid",'+json.dumps(uuid)+r')->first(); echo "MCP_JSON:".($s===null?"null":json_encode(["uuid"=>$s->uuid,"name"=>$s->name,"server"=>$s->server?->name,"server_uuid"=>$s->server?->uuid,"compose_hash"=>hash("sha256",(string)$s->docker_compose_raw),"applications"=>$s->applications()->orderBy("name")->pluck("name")->values(),"databases"=>$s->databases()->orderBy("name")->pluck("name")->values()],JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE))."\n";')
+    if r is None:
+        raise ValueError('Unknown Coolify service; resolve the UUID and host with coolify_list_services')
+    return r
 
 # Only the service metadata and literal saved image references leave Coolify.
 # No raw Compose YAML, interpolation values, environment or exception text.
