@@ -149,6 +149,17 @@ class DeliveryLedgerTests(unittest.TestCase):
                     pd.prepare('cloudflare_tunnel', TUNNEL, 'node-b')
         self.assertEqual(self.calls, [])
 
+    def test_api_token_can_come_from_the_coolify_secret_instead_of_a_file(self):
+        # Phase 8 preparation: the owner enters CLOUDFLARE_API_TOKEN with coolify_app_secret_link (no SSH step).
+        import output_store
+        with patch.object(inventory_secrets, 'SECRET_DIRECTORY', '/nonexistent'), \
+                patch.dict(os.environ, {'CLOUDFLARE_API_TOKEN_SOURCE': 'env', 'CLOUDFLARE_API_TOKEN': API_TOKEN}):
+            self.assertEqual(pd.credentials(), (ACCOUNT, API_TOKEN))
+            self.assertIn(API_TOKEN, output_store.known_secrets())  # redacted from every output
+        with patch.dict(os.environ, {'CLOUDFLARE_API_TOKEN_SOURCE': 'env', 'CLOUDFLARE_API_TOKEN': ''}):
+            with self.assertRaisesRegex(ValueError, 'uitgeschakeld'):
+                pd.credentials()
+
     def test_disabled_and_invalid_arguments(self):
         with patch.dict(os.environ, {'CLOUDFLARE_ACCOUNT_ID': ''}):
             with self.assertRaisesRegex(ValueError, 'uitgeschakeld'):

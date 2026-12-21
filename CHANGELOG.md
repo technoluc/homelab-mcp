@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.7
+
+Phase 8 preparation. No tool name, schema, description, risk class or approval route changed.
+
+- The Cloudflare API token for `prepare_secret_delivery` can come from the Coolify secret `CLOUDFLARE_API_TOKEN` (`CLOUDFLARE_API_TOKEN_SOURCE=env`, entered with `coolify_app_secret_link`) instead of a file placed over SSH. The file stays the default.
+- `CLOUDFLARE_API_TOKEN` and `ARCANE_INVENTORY_API_KEY` values are redacted from stored job output like the other server secrets.
+
 ## 0.16.6
 
 Findings from the 0.16.5 live acceptance. No tool name, schema, description, risk class or approval route changed.

@@ -7,7 +7,7 @@ writer (secret_sinks.deliver), which verifies them on the host.
 
 Built-in provider: ``cloudflare_tunnel`` fetches the connector token of one
 Cloudflare Tunnel. Fixed API host; the account comes from the central
-CLOUDFLARE_ACCOUNT_ID; the API token is a server-side secret file
+CLOUDFLARE_ACCOUNT_ID; the API token is a server-side secret file (or, with CLOUDFLARE_API_TOKEN_SOURCE=env, the Coolify secret CLOUDFLARE_API_TOKEN)
 (``/run/secrets/homelab-inventory/cloudflare.api-token``, mode 0400) and is
 never passed through tool arguments. Without that file the provider is off.
 A tool argument only selects a tunnel (UUID) within that account and a
@@ -84,7 +84,8 @@ def credentials():
     if not ACCOUNT.fullmatch(account):
         raise ValueError('Cloudflare-levering is uitgeschakeld: CLOUDFLARE_ACCOUNT_ID ontbreekt of is ongeldig')
     try:
-        token = read_secret('file', '', TOKEN_FILE)
+        # file (default, 0400) or env: the owner enters CLOUDFLARE_API_TOKEN with coolify_app_secret_link, no SSH step.
+        token = read_secret(os.getenv('CLOUDFLARE_API_TOKEN_SOURCE', 'file'), 'CLOUDFLARE_API_TOKEN', TOKEN_FILE)
     except ValueError:
         raise ValueError('Cloudflare-levering is uitgeschakeld: geen serverzijdig API-token') from None
     if not API_TOKEN.fullmatch(token):
