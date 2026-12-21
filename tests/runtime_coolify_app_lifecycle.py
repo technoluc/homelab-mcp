@@ -104,7 +104,7 @@ class Base(unittest.TestCase):
                                                       return_value={"items": [{"deployment_state": "succeeded"}]}))
         self.status = self.enterContext(patch.object(lc.deployments, "deployment_status",
                                                      return_value={"deployment_state": "succeeded"}))
-        self.enterContext(patch.object(lc, "probe_domains", lambda host, hosts: {h: "healthy" for h in hosts}))
+        self.enterContext(patch.object(lc, "probe_domains", lambda host, hosts: {h: "ok" for h in hosts}))
         self.enterContext(patch.object(lc.time, "sleep"))
         self.apps = {APP: observed(APP, [env_row("DATABASE_URL", hidden=True), env_row("TZ", "UTC")],
                                    ["https://web.example.invalid"], "running:healthy")}
@@ -274,17 +274,53 @@ class ProvisionTests(Base):
         self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
 
     def test_runtime_and_http_states_are_distinguished(self):
-        cases = [("running:unhealthy", "healthy", "deployed_unhealthy"), ("running:healthy", "unhealthy", "deployed_unhealthy"),
-                 ("running:healthy", "redirect", "deployed_unverified"), ("running:healthy", "unknown", "deployed_unverified"),
-                 ("running:unknown", "auth_required", "deployed_verified"), ("running:healthy", "auth_required", "deployed_verified")]
-        for status, http, outcome in cases:
+        cases = [("running:unhealthy", "ok", "deployed_unhealthy", 1), ("running:healthy", "unhealthy", "deployed_unhealthy", 1),
+                 ("exited", "ok", "deployed_unhealthy", 1),
+                 ("running:healthy", "unverified", "deployed_unverified", 1), ("unknown", "ok", "deployed_unverified", 1),
+                 ("running:healthy", "responds", "deployed_reachable", 0),
+                 ("running:healthy", "ok", "deployed_verified", 0), ("running:unknown", "ok", "deployed_verified", 0),
+                 # expected authentication is never a failure; the internal health check verifies the application
+                 ("running:healthy", "auth_redirect", "deployed_verified", 0), ("running:healthy", "auth_required", "deployed_verified", 0),
+                 ("running:unknown", "auth_redirect", "deployed_reachable", 0), ("running:unknown", "auth_required", "deployed_reachable", 0)]
+        for status, http, outcome, want_code in cases:
             with self.subTest(status=status, http=http):
                 self.apps[NEW] = observed(NEW, [], ["https://site.example.invalid"], status)
-                with patch.object(lc, "probe_domains", lambda host, hosts: {h: http for h in hosts}):
+                with patch.object(lc, "probe_domains", lambda host, hosts: {h: http for h in hosts}), patch.object(lc.time, "sleep", lambda s: None):
                     details = {}
                     code, got, text = lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])
-                self.assertEqual(got, outcome, text)
-                self.assertEqual(code == 0, outcome == "deployed_verified")
+                self.assertEqual((got, code), (outcome, want_code), text)
+                if http.startswith("auth"):
+                    self.assertEqual(details["authentication"], ["site.example.invalid"])
+                if got == "deployed_reachable" and http.startswith("auth"):
+                    self.assertIn("health_check_enabled", text)
+        self.assertEqual(details["application"], "not_verified")
+
+    def test_auth_redirect_classification(self):
+        auth = {"id.example.invalid"}
+        def probe(**kw):
+            return {"health": "redirect", "redirect_present": True, **kw}
+        self.assertEqual(lc.reach(probe(redirect_host="id.example.invalid"), auth), "auth_redirect")
+        self.assertEqual(lc.reach(probe(redirect_host="site.example.invalid", redirect_auth_path=True), auth), "auth_redirect")
+        self.assertEqual(lc.reach(probe(redirect_host="elsewhere.example.invalid"), auth), "responds")
+        self.assertEqual(lc.reach(probe(), auth), "responds")
+        self.assertEqual(lc.reach({"health": "healthy"}, auth), "ok")
+        self.assertEqual(lc.reach({"health": "unknown"}, auth), "unverified")
+        with patch.dict(os.environ, {"OIDC_ISSUER": "https://id.example.invalid/application/o/mcp/",
+                                     "HOMELAB_AUTH_REDIRECT_HOSTS": "Login.example.invalid, "}):
+            self.assertEqual(lc.auth_hosts(), {"id.example.invalid", "login.example.invalid"})
+
+    def test_probe_keeps_only_a_valid_redirect_host(self):
+        import diagnostics
+        for raw, kept in (("id.example.invalid", "id.example.invalid"), ("bad host/<x>", None)):
+            out = json.dumps({"target": "site.example.invalid", "status": "ok", "http_status": 302, "redirect_present": True,
+                              "redirect_host": raw, "redirect_auth_path": "yes"})
+            with patch.object(diagnostics, "validate_target", lambda t, p: (t, [], [])), \
+                    patch.object(diagnostics, "checked_host", lambda h: h), \
+                    patch.object(diagnostics, "run", lambda *a, **k: {"exit_code": 0, "output": out}), \
+                    patch.object(diagnostics, "status_of", lambda r: "ok"):
+                r = diagnostics.probe("paas-1", "site.example.invalid", 443, "http", "https")
+            self.assertEqual(r.get("redirect_host"), kept)
+            self.assertNotIn("redirect_auth_path", r)
 
     def test_unknown_health_without_domains_is_not_verified(self):
         self.apps[NEW] = observed(NEW, [], [], "running:unknown")

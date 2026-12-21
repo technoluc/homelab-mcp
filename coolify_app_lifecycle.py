@@ -8,6 +8,7 @@ All calls use the existing provisioning credential (coolify_provision.request);
 nothing here accepts a URL to call, a token or a secret value.
 """
 import json
+import os
 import re
 import secrets
 import time
@@ -120,7 +121,7 @@ def check_env(env):
         raise ValueError("env must be an object with at most 32 non-secret keys")
     for k, v in env.items():
         cac.check_key(k)
-        if provision.SENSITIVE.search(k):
+        if provision.SENSITIVE.search(k) and not cac.non_secret_switch(k, v):
             raise ValueError(k + " looks secret; list it in secret_keys, the owner enters it through a secret link")
         provision.config_literal(k, v)
     return dict(sorted(env.items()))
@@ -697,24 +698,38 @@ def follow(action_id, details, app_uuid, timeout):
     return state
 
 
+def auth_hosts():
+    """Hosts of the configured authentication providers: the OIDC issuer plus HOMELAB_AUTH_REDIRECT_HOSTS."""
+    hosts = {h.strip().lower() for h in os.environ.get("HOMELAB_AUTH_REDIRECT_HOSTS", "").split(",") if h.strip()}
+    issuer = urlsplit(os.environ.get("OIDC_ISSUER", "")).hostname
+    return hosts | ({issuer} if issuer else set())
+
+
+def reach(probe, auth=frozenset()):
+    """What one HTTPS probe of a domain proves: ok (2xx), auth_redirect (redirect to a configured authentication
+    provider or a forward-auth path), auth_required (401/403), responds (another answer), unhealthy or unverified."""
+    health = probe.get("health")
+    if health == "redirect" and (probe.get("redirect_auth_path") is True or probe.get("redirect_host") in auth):
+        return "auth_redirect"
+    return {"healthy": "ok", "auth_required": "auth_required", "redirect": "responds", "inconclusive": "responds",
+            "degraded": "responds", "unhealthy": "unhealthy"}.get(health, "unverified")
+
+
 def probe_domains(host, hosts):
     import diagnostics
-    out = {}
+    auth, out = auth_hosts(), {}
     for h in hosts:
         try:
-            out[h] = diagnostics.http_probe(host, h, 443).get("health", "unknown")
+            out[h] = reach(diagnostics.http_probe(host, h, 443), auth)
         except (ValueError, RuntimeError):
-            out[h] = "unknown"
+            out[h] = "unverified"
     return out
 
 
-# http_probe health -> what it proves about the application.
-HTTP_CLASS = {"healthy": "healthy", "auth_required": "auth_required", "redirect": "reachable",
-              "inconclusive": "reachable", "degraded": "reachable", "unhealthy": "unhealthy"}
-
-
 def verify_runtime(details, uuid, host, hosts, unreadable=()):
-    """(exit code, outcome, text). Verified only when runtime and every domain are positively confirmed."""
+    """(exit code, outcome, text). Four separate findings: container health (Coolify health check), reachability
+    per domain, expected authentication, and application verification (internal health check or a 2xx answer).
+    An expected authentication redirect or prompt is never a failure."""
     status = "unknown"
     for _ in range(12):  # Coolify needs a moment after the deployment to report container health
         try:
@@ -724,22 +739,32 @@ def verify_runtime(details, uuid, host, hosts, unreadable=()):
         if status in ("running:healthy", "running:unhealthy") or not status.startswith("running"):
             break
         time.sleep(5)
-    http = {h: HTTP_CLASS.get(v, "unverified") for h, v in probe_domains(host, hosts).items()}
-    runtime = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or not status.startswith("running")
-               else "running_health_unknown")
-    details.update(app_status=status, runtime=runtime, http=http)
-    text = "runtime " + status + (", HTTP " + ", ".join(f"{h} {c}" for h, c in http.items()) if http else ", no domains")
-    if runtime == "unhealthy" or "unhealthy" in http.values():
+    http = probe_domains(host, hosts)
+    container = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or (status != "unknown" and not status.startswith("running"))
+                 else "unknown" if status == "unknown" else "running_no_health_check")
+    application = ("verified_internal_health_check" if container == "healthy" else
+                   "verified_http" if "ok" in http.values() else "not_verified")
+    details.update(app_status=status, container=container, runtime=container, http=http, application=application,
+                   authentication=sorted(h for h, c in http.items() if c in ("auth_redirect", "auth_required")))
+    text = ("container " + status + (", HTTP " + ", ".join(f"{h} {c}" for h, c in http.items()) if http else ", no domains")
+            + ", application " + application.replace("_", " "))
+    if container == "unhealthy" or "unhealthy" in http.values():
         return 1, "deployed_unhealthy", text + ". Read coolify_deployment_logs."
-    confirmed = all(c in ("healthy", "auth_required") for c in http.values()) and (runtime == "healthy" or (http and runtime == "running_health_unknown"))
-    if confirmed and not unreadable:
+    gaps = [f"{h}: {c}" for h, c in http.items() if c not in ("ok", "auth_redirect", "auth_required")]
+    if container == "unknown" or "unverified" in http.values() or unreadable or (application == "not_verified" and not http):
+        if container == "unknown":
+            gaps.append("container status not readable")
+        if application == "not_verified" and not http:
+            gaps.append("no health check and no domain")
+        if unreadable:
+            gaps.append("settings not readable back: " + ", ".join(unreadable))
+        return 1, "deployed_unverified", text + ". Not verified: " + "; ".join(gaps) + "."
+    if application != "not_verified" and not gaps:
         return 0, "deployed_verified", text + "."
-    gaps = [f"{h}: {c}" for h, c in http.items() if c not in ("healthy", "auth_required")]
-    if runtime != "healthy" and not (http and confirmed):
-        gaps.append("container health not reported")
-    if unreadable:
-        gaps.append("settings not readable back: " + ", ".join(unreadable))
-    return 1, "deployed_unverified", text + ". Not verified: " + "; ".join(gaps) + "."
+    if application == "not_verified":
+        gaps.append("application not verified behind " + ("authentication" if details["authentication"] else "its domains")
+                    + ": enable the Coolify health check (settings health_check_enabled, health_check_path) for an internal check")
+    return 0, "deployed_reachable", text + ". Deployment succeeded; not fully verified: " + "; ".join(gaps) + "."
 
 
 def repo_key(value):
@@ -920,9 +945,9 @@ def execute(action_id, envelope):
                       "Application " + uuid + " configured; deployment " + state + ". Read coolify_deployment_logs.", "deployment_failed")
     core.job_update(action_id, "verifying", details)
     code, outcome, summary = verify_runtime(details, uuid, p["host"], p["domain_hosts"], unreadable)
-    if code == 0:
+    if outcome == "deployed_verified":
         core.job_update(action_id, "verified", details)
-    return result(code, "Application " + uuid + ": deployment succeeded; " + summary, outcome)
+    return result(code, "Application " + uuid + ": deployment " + ("succeeded; " if code == 0 else "finished; ") + summary, outcome)
 
 
 def execute_delete(action_id, p, envelope):
