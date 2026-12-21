@@ -479,10 +479,11 @@ def destination(host, destination_uuid=None):
     return found[0]
 
 
-def recent_verified_backup(app_uuid, max_age=86400):
-    """Latest successful backup of this app within max_age with a successful verification, or None."""
+def verified_backups(app_uuid, max_age=86400):
+    """Successful backups of this app within max_age with a successful verification, newest first."""
     import app_routines
     since = int(time.time()) - max_age
+    found = []
     with core.transaction() as db:
         app_routines.tables(db)
         rows = db.execute("SELECT id,result FROM app_routines WHERE app=? AND mode='backup' AND created>=? ORDER BY created DESC",
@@ -490,10 +491,20 @@ def recent_verified_backup(app_uuid, max_age=86400):
         for rid, result in rows:
             if not result or not json.loads(result).get("ok"):
                 continue
-            for (vres,) in db.execute("SELECT result FROM app_routines WHERE mode='verify' AND source=?", (rid,)).fetchall():
-                if vres and json.loads(vres).get("ok"):
-                    return rid
-    return None
+            if any(vres and json.loads(vres).get("ok") for (vres,) in
+                   db.execute("SELECT result FROM app_routines WHERE mode='verify' AND source=?", (rid,)).fetchall()):
+                found.append(rid)
+    return found
+
+
+def recent_verified_backup(app_uuid, max_age=86400):
+    found = verified_backups(app_uuid, max_age)
+    return found[0] if found else None
+
+
+def scope_changes(plan, fresh, ignore=()):
+    """Top-level plan keys whose fresh value differs from the approved card."""
+    return sorted(k for k in set(plan) | set(fresh) if k not in ignore and plan.get(k) != fresh.get(k))
 
 
 def make_delete(app_uuid, delete_volumes, delete_backups, delete_configurations, delete_connected_networks, docker_cleanup):
@@ -849,6 +860,16 @@ def execute(action_id, envelope):
     try:
         name_free(p["name"])
         free_domains(p["target"]["server_uuid"], p["domain_hosts"])
+        if p["operation"] == "clone":
+            # Re-read the source: configuration, branch, domains, tasks, volumes and data keys must still match the card.
+            fresh = make_clone(p["source_app"]["uuid"], p["name"], p["domains"], p["host"], p["target"]["destination_uuid"],
+                               p["environment_uuid"], p["settings"], p["env"], p["secret_keys"], p["clone_volumes"],
+                               p["keep_scheduled_tasks"], p["auto_deploy"], p["deploy"], p["timeout"])
+            changed = scope_changes(p, fresh)
+            if changed:
+                details["scope_changed"] = changed
+                return result(1, "Source application changed after review (" + ", ".join(changed) + "); nothing created.",
+                              "blocked_scope_changed")
     except (provision.ApiError, ValueError, RuntimeError) as e:
         return result(1, "Preflight failed, nothing created: " + str(e)[:200], "blocked_preflight")
 
@@ -963,8 +984,14 @@ def execute_delete(action_id, p, envelope):
         fresh = make_delete(a["uuid"], **o)
     except (provision.ApiError, ValueError, RuntimeError) as e:
         return result(1, "Preflight failed, nothing deleted: " + str(e)[:200], "blocked_preflight")
-    if fresh["app"]["name"] != a["name"] or fresh["host"] != p["host"]:
-        return result(1, "Application changed after review; nothing deleted.", "blocked_scope_changed")
+    # Status may move between card and approval; everything else (domains, volumes, tasks, placement) must not.
+    changed = scope_changes({**p, "app": {**a, "status": None}}, {**fresh, "app": {**fresh["app"], "status": None}}, {"backup_id"})
+    if p["backup_id"] is not None and p["backup_id"] not in verified_backups(a["uuid"]):
+        changed.append("backup_id")
+    if changed:
+        details["scope_changed"] = changed
+        return result(1, "Application or its approved backup changed after review (" + ", ".join(changed) + "); nothing deleted.",
+                      "blocked_scope_changed")
     try:
         volumes_before = docker_names(p["host"], "volumes", a["uuid"])
         details["volumes_before"] = volumes_before

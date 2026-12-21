@@ -454,7 +454,11 @@ def execute(action_id, envelope):
     except (ValueError, RuntimeError):
         return result(1, "Configuration outcome not confirmed; inspect the application, no retry.", "configured_partial")
 
+    unread = details.get("settings_unreadable") or []
+    unread_text = "; settings not readable back, so not verified: " + ", ".join(unread) if unread else ""
     if not p["redeploy"]:
+        if unread:
+            return result(1, "Environment saved and verified" + unread_text + ". No redeploy requested.", "configured_unverified")
         core.job_update(action_id, "verified", details)
         return result(0, "Environment saved and verified. No redeploy requested; the running app uses it from its next deployment.", "configured_verified")
 
@@ -473,9 +477,10 @@ def execute(action_id, envelope):
     if p["self"]["self_app"]:
         # The deployment replaces the container running this job. Report the
         # queued deployment now; verification happens after the restart.
-        core.job_update(action_id, "verified", details)
+        if not unread:
+            core.job_update(action_id, "verified", details)
         return result(0, "Environment verified and redeploy of this MCP server queued (" + deployment
-                      + "). The server restarts shortly; check coolify_deployment_status and auth_check afterwards.", "redeploy_queued_self")
+                      + ")" + unread_text + ". The server restarts shortly; check coolify_deployment_status and auth_check afterwards.", "redeploy_queued_self")
 
     deadline = time.monotonic() + p["timeout"]
     state = "unknown"
@@ -501,5 +506,7 @@ def execute(action_id, envelope):
             return result(1, "Deployment finished, but status or environment is not confirmed (" + str(after["status"]) + ").", "deployed_unverified")
     except (ValueError, RuntimeError):
         return result(1, "Deployment finished; application status not confirmed.", "deployed_unverified")
+    if unread:
+        return result(1, "Deployment succeeded and the application reports " + str(after["status"]) + unread_text + ".", "deployed_unverified")
     core.job_update(action_id, "verified", details)
     return result(0, "Environment verified, deployment succeeded and the application reports " + str(after["status"]) + ".", "deployed_verified")

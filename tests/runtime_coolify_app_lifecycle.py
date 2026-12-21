@@ -389,6 +389,30 @@ class CloneTests(Base):
         with patch.dict(os.environ, {"PUBLIC_URL": "https://web.example.invalid"}), self.assertRaises(ValueError):
             self.clone()
 
+    def test_source_changed_after_card_blocks_clone(self):
+        """v0.17.1: the source is re-read against the approved card before anything is created."""
+        app_route = ("GET", r"/applications/" + APP)
+        storage_route = ("GET", r"/applications/[a-z0-9]+/storages")
+        changes = {
+            "branch": lambda: self.api.routes.update({app_route: {**self.api.routes[app_route], "git_branch": "dev"}}),
+            "repository": lambda: self.api.routes.update({app_route: {**self.api.routes[app_route],
+                                                                      "git_repository": "https://git.example.invalid/example/other"}}),
+            "domains": lambda: self.apps[APP].update(domains=["https://web2.example.invalid"]),
+            "tasks": lambda: self.tasks[APP].append({"uuid": "task0000000000000000000b", "name": "x", "frequency": "@hourly", "enabled": True}),
+            "volumes": lambda: self.api.routes.update({storage_route: {"persistent_storages": [], "file_storages": []}}),
+            "data keys": lambda: self.apps[APP]["env"].append(env_row("REDIS_URL", hidden=True)),
+        }
+        for what, change in changes.items():
+            with self.subTest(what=what):
+                routes, apps, tasks = dict(self.api.routes), json.loads(json.dumps(self.apps)), json.loads(json.dumps(self.tasks))
+                card = self.clone()
+                change()
+                self.api.calls.clear()
+                job = self.approve(card)
+                self.assertEqual(job["result"]["outcome"], "blocked_scope_changed", job)
+                self.assertEqual(self.api.writes(), [])
+                self.api.routes, self.apps, self.tasks = routes, apps, tasks
+
     def test_saved_domain_mismatch_blocks_deploy(self):
         self.apps[NEW] = observed(NEW, [], ["https://web.example.invalid"])
         job = self.approve(self.clone())
@@ -442,6 +466,49 @@ class DeleteTests(Base):
         with self.assertRaises(ValueError):
             lc.prepare_delete(APP, False, False, True, True, False)
 
+    def test_delete_rechecks_domains_volumes_and_approved_backup(self):
+        """v0.17.1: domains, volumes, tasks and the approved backup are compared again before the delete."""
+        import app_routines
+        now = int(time.time())
+
+        def backup(rid):
+            with core.transaction() as db:
+                app_routines.tables(db)
+                db.execute("INSERT INTO app_routines VALUES (?,?,?,?,?,?,?,?)", (rid, APP, "paas-1", "backup", None, now, None, '{"ok": true}'))
+                db.execute("INSERT INTO app_routines VALUES (?,?,?,?,?,?,?,?)", ("v" + rid, APP, "paas-1", "verify", None, now, rid, '{"ok": true}'))
+
+        def drop_backup():
+            with core.transaction() as db:
+                db.execute("DELETE FROM app_routines WHERE id IN ('b1','vb1')")
+            backup("b2")  # a newer backup is not the one the owner approved
+
+        storage_route = ("GET", r"/applications/[a-z0-9]+/storages")
+        changes = {
+            "domains": lambda: self.apps[APP].update(domains=["https://web2.example.invalid"]),
+            "volumes": lambda: self.api.routes.update({storage_route: {"persistent_storages": [{"name": "more", "mount_path": "/m"}],
+                                                                        "file_storages": []}}),
+            "tasks": lambda: self.tasks[APP].clear(),
+            "backup": drop_backup,
+        }
+        for what, change in changes.items():
+            with self.subTest(what=what):
+                routes, apps, tasks = dict(self.api.routes), json.loads(json.dumps(self.apps)), json.loads(json.dumps(self.tasks))
+                with core.transaction() as db:
+                    app_routines.tables(db)
+                    db.execute("DELETE FROM app_routines")
+                backup("b1")
+                card = lc.prepare_delete(APP, True, False, True, True, False)
+                change()
+                job = self.approve(card)
+                self.assertEqual(job["result"]["outcome"], "blocked_scope_changed", job)
+                self.assertNotIn("DELETE", [m for m, _ in self.api.writes()])
+                self.api.routes, self.apps, self.tasks = routes, apps, tasks
+
+    def test_status_change_alone_does_not_block_delete(self):
+        card = lc.prepare_delete(APP, False, False, True, True, False)
+        self.apps[APP]["status"] = "exited"
+        self.assertEqual(self.approve(card)["result"]["outcome"], "deleted_verified")
+
     def test_missing_delete_permission_is_explained(self):
         self.api.routes[("DELETE", r"/applications/" + APP + r"\?.*")] = lc.provision.ApiError(403)
         job = self.approve(lc.prepare_delete(APP, False, False, True, True, False))
@@ -460,6 +527,18 @@ class ConfigureSettingsTests(Base):
         job = self.approve(card)
         self.assertEqual(job["result"]["outcome"], "configured_verified", job)
         self.assertEqual(saved["custom_docker_run_options"], "--init")
+
+    def test_unreadable_setting_is_never_configured_or_deployed_verified(self):
+        """v0.17.1: a requested setting Coolify does not return blocks *_verified."""
+        saved = {"uuid": APP, "fqdn": "https://web.example.invalid"}
+        self.api.routes[("GET", r"/applications/" + APP)] = lambda body: dict(saved)
+        self.api.routes[("PATCH", r"/applications/" + APP)] = lambda body: {"uuid": APP}  # field never read back
+        self.api.routes[("POST", r"/applications/" + APP + r"/start\?force=false")] = {"deployment_uuid": "dep00000000000000000000a"}
+        job = self.approve(cac.prepare(APP, settings={"custom_docker_run_options": "--init"}))
+        self.assertEqual(job["result"]["outcome"], "configured_unverified", job)
+        self.assertIn("custom_docker_run_options", job["result"]["output"])
+        job = self.approve(cac.prepare(APP, settings={"custom_docker_run_options": "--init"}, redeploy=True))
+        self.assertEqual(job["result"]["outcome"], "deployed_unverified", job)
 
     def test_own_app_domains_must_keep_server_host(self):
         with patch.dict(os.environ, {"PUBLIC_URL": "https://web.example.invalid"}), self.assertRaises(ValueError):
