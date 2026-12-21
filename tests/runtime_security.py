@@ -471,7 +471,10 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(core.job_status(cancel_id)["result"]["outcome"],"cancelled_before_execution")
                     self.assertTrue(tools['coolify_provision_status'].annotations.read_only_hint)
                     self.assertTrue(tools['coolify_app_env'].annotations.read_only_hint)
-                    for n in ('coolify_create_service','coolify_deploy_service','coolify_configure_service','coolify_app_configure'):
+                    for n in ('coolify_app_sources','coolify_app_inspect'):
+                        self.assertIn(n,public)
+                        self.assertTrue(tools[n].annotations.read_only_hint)
+                    for n in ('coolify_create_service','coolify_deploy_service','coolify_configure_service','coolify_app_configure','coolify_app_provision','coolify_app_clone','coolify_app_delete'):
                         self.assertIn(n,public)
                         self.assertFalse(tools[n].annotations.read_only_hint)
                         self.assertEqual(tools[n].meta['securitySchemes'],server.AUTH_META['securitySchemes'])

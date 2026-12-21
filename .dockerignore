@@ -65,6 +65,7 @@ tests/*
 
 !coolify_provision.py
 !coolify_app_config.py
+!coolify_app_lifecycle.py
 !tests/runtime_coolify_provision.py
 
 # Native skills: strictly enumerated build inputs, not arbitrary skill trees.

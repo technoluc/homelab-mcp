@@ -1,0 +1,322 @@
+"""Coolify application lifecycle: create, clone, delete. All Coolify calls mocked."""
+import json
+import os
+import re
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import core
+import coolify_app_config as cac
+import coolify_app_lifecycle as lc
+
+APP = "ybahownqb0cx5h3l8aphgslt"
+NEW = "newapp0000000000000000ab"
+GH = "ghapp00000000000000000ab"
+SERVER = cac.COOLIFY_SERVERS["paas-1"]
+TARGET = {"host": "paas-1", "server_uuid": SERVER, "server": "paas-1", "project_uuid": "proj0000000000000000000a",
+          "project": "Lab", "environment_uuid": "envi0000000000000000000a", "environment": "production",
+          "destination_uuid": "dest0000000000000000000a", "destination": "coolify"}
+
+
+def env_row(key, value="x", hidden=False, matches=None):
+    e = {"key": key, "uuid": "env" + key.lower().replace("_", "").ljust(10, "x"), "flags": {}, "empty": value == "",
+         "value": None if hidden else value, "value_hidden": hidden}
+    if matches is not None:
+        e["matches_requested"] = matches
+    return e
+
+
+def observed(uuid, env=(), domains=(), status="exited", name="web"):
+    return {"uuid": uuid, "name": name, "build_pack": "dockerfile", "git_branch": "main", "status": status,
+            "server_uuid": SERVER, "server": "paas-1", "domains": list(domains), "preview_count": 0,
+            "env": list(env), "env_digest": "d" * 64, "other_digest": "o" * 64}
+
+
+class FakeApi:
+    """Routes (method, path) to responses and records every call."""
+    def __init__(self):
+        self.calls = []
+        self.routes = {}
+        self.deleted = False
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET" and path == "/applications/" + APP and self.deleted:
+            raise lc.provision.ApiError(404)
+        for (m, pattern), value in self.routes.items():
+            if m == method and re.fullmatch(pattern, path):
+                if isinstance(value, Exception):
+                    raise value
+                return value(body) if callable(value) else value
+        raise AssertionError("unexpected API call " + method + " " + path)
+
+    def writes(self):
+        return [(m, p) for m, p, _ in self.calls if m != "GET"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.enterContext(patch.object(core, "DATA", Path(folder.name)))
+        self.enterContext(patch.dict(os.environ, {"PUBLIC_URL": "https://mcp.example.invalid"}))
+        self.api = FakeApi()
+        self.api.routes = {
+            ("GET", r"/github-apps"): [{"id": 3, "uuid": GH, "name": "lab-gh", "organization": "example",
+                                         "client_secret": "never-shown", "private_key_id": 9}],
+            ("GET", r"/github-apps/3/repositories"): {"repositories": [{"full_name": "example/site", "private": True,
+                                                                         "default_branch": "main"}]},
+            ("GET", r"/github-apps/3/repositories/example/site/branches"): {"branches": [{"name": "main"}, {"name": "dev"}]},
+            ("GET", r"/security/keys"): [{"uuid": "key00000000000000000000a", "name": "deploy", "private_key": "-----BEGIN never",
+                                          "fingerprint": "SHA256:abc", "is_git_related": True}],
+            ("GET", r"/servers/.*/domains"): [{"ip": "192.0.2.10", "domains": ["https://taken.example.invalid"]}],
+            ("GET", r"/applications/" + APP): {"uuid": APP, "build_pack": "dockerfile", "git_branch": "main",
+                                               "git_repository": "https://user:tok@git.example.invalid/example/site",
+                                               "fqdn": "https://web.example.invalid", "private_key_id": None},
+            ("GET", r"/applications/[a-z0-9]+/scheduled-tasks"): [{"uuid": "task0000000000000000000a", "name": "nightly",
+                                                                    "frequency": "@daily", "enabled": True, "command": "run-hidden-cmd"}],
+            ("GET", r"/applications/[a-z0-9]+/storages"): {"persistent_storages": [{"name": "data", "mount_path": "/data"}],
+                                                            "file_storages": []},
+            ("POST", r"/applications/(public|private-github-app|private-deploy-key)"): {"uuid": NEW},
+            ("POST", r"/applications/" + APP + "/clone"): {"uuid": NEW},
+            ("POST", r"/applications/" + NEW + r"/move"): {"message": "ok"},
+            ("PATCH", r"/applications/" + NEW): {"uuid": NEW},
+            ("PATCH", r"/applications/" + NEW + r"/scheduled-tasks/.*"): {"uuid": "task"},
+            ("PATCH", r"/applications/" + NEW + r"/envs/bulk"): [],
+            ("POST", r"/applications/" + NEW + r"/start\?force=false"): {"deployment_uuid": "dep00000000000000000000a"},
+            ("DELETE", r"/applications/" + APP + r"\?.*"): self.mark_deleted,
+        }
+        self.enterContext(patch.object(lc.provision, "request", self.api))
+        self.enterContext(patch.object(cac.provision, "request", self.api))
+        groups = {"groups": [{"projects": [{"uuid": TARGET["project_uuid"], "name": "Lab", "environments": [
+                      {"uuid": TARGET["environment_uuid"], "name": "production"}]}],
+                  "servers": [{"uuid": SERVER, "name": "paas-1", "can_host_resources": True, "destinations": [
+                      {"uuid": TARGET["destination_uuid"], "name": "coolify"}]}]}]}
+        self.enterContext(patch.object(lc.cf, "list_provision_targets", return_value=groups))
+        self.enterContext(patch.object(lc.provision.cf, "list_provision_targets", return_value=groups))
+        self.inventory = self.enterContext(patch.object(lc.deployments, "list_application_inventory",
+                                                        return_value=[{"name": "web", "uuid": APP}]))
+        self.deploys = self.enterContext(patch.object(lc.deployments, "list_deployments",
+                                                      return_value={"items": [{"deployment_state": "succeeded"}]}))
+        self.status = self.enterContext(patch.object(lc.deployments, "deployment_status",
+                                                     return_value={"deployment_state": "succeeded"}))
+        self.enterContext(patch.object(lc, "probe_domains", lambda host, hosts: {h: "healthy" for h in hosts}))
+        self.enterContext(patch.object(lc.time, "sleep"))
+        self.apps = {APP: observed(APP, [env_row("DATABASE_URL", hidden=True), env_row("TZ", "UTC")],
+                                   ["https://web.example.invalid"], "running:healthy")}
+        self.enterContext(patch.object(cac, "observe", self.observe))
+
+    def mark_deleted(self, body):
+        self.api.deleted = True
+        return {"message": "queued"}
+
+    def observe(self, uuid, want=None):
+        s = json.loads(json.dumps(self.apps[uuid]))
+        for e in s["env"]:
+            if want and e["key"] in want:
+                e["matches_requested"] = True
+        return s
+
+    def approve(self, card):
+        nonce = core.issue_card(card)
+        self.assertEqual(core.ui_decide(card["id"], nonce, "approve")["state"], "queued")
+        self.assertTrue(core.worker_once())
+        return core.job_status(card["id"])
+
+    def provision(self, **kw):
+        args = dict(host="paas-1", name="site", source="github_app", repository="example/site", branch="main",
+                    build_pack="dockerfile", ports_exposes="8080", domains=["https://site.example.invalid"], settings=None,
+                    env={"TZ": "Europe/Amsterdam"}, secret_keys=None, project_uuid=None, environment_uuid=None,
+                    destination_uuid=None, github_app_uuid=GH, private_key_uuid=None, deploy=True, timeout=300)
+        args.update(kw)
+        return lc.prepare_provision(*args.values())
+
+    def clone(self, **kw):
+        args = dict(app_uuid=APP, name="web-staging", domains=["https://staging.example.invalid"], host=None,
+                    destination_uuid=None, environment_uuid=None, settings=None, env=None, secret_keys=None,
+                    clone_volumes=False, keep_scheduled_tasks=False, auto_deploy=None, deploy=True, timeout=300)
+        args.update(kw)
+        return lc.prepare_clone(*args.values())
+
+
+class ReadTests(Base):
+    def test_sources_never_return_key_material(self):
+        out = json.dumps(lc.sources())
+        self.assertNotIn("never", out)
+        self.assertIn("SHA256:abc", out)
+        self.assertEqual(lc.sources(GH)["repositories"][0]["repository"], "example/site")
+        self.assertEqual(lc.sources(GH, "example/site")["branches"], ["dev", "main"])
+        for bad in ("../servers", "example/..", "a/b/c"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                lc.sources(GH, bad)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_inspect_strips_credentials_and_commands(self):
+        out = lc.inspect(APP)
+        text = json.dumps(out)
+        self.assertNotIn("tok", out["repository"])
+        self.assertNotIn("run-hidden-cmd", text)
+        self.assertEqual(out["data_keys"], ["DATABASE_URL"])
+        self.assertEqual(self.api.writes(), [])
+
+
+class SettingsTests(unittest.TestCase):
+    def test_types_secrets_and_unknown_fields(self):
+        ok = lc.check_settings({"custom_docker_run_options": "--cap-add=NET_ADMIN", "is_gpu_enabled": True,
+                                "health_check_interval": 30, "docker_compose_domains": [{"name": "web", "domain": "https://a.example.invalid"}]})
+        self.assertEqual(list(ok), sorted(ok))
+        for bad in ({"git_https_password": "x"}, {"manual_webhook_secret_github": "x"}, {"nope": 1},
+                    {"is_gpu_enabled": "yes"}, {"health_check_interval": True}, {"name": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                lc.check_settings(bad)
+
+    def test_every_coolify_type_is_reachable_and_no_overlap(self):
+        groups = [lc.STRING_FIELDS, lc.BOOL_FIELDS, lc.INT_FIELDS, lc.LIST_FIELDS, lc.SECRET_FIELDS]
+        self.assertEqual(sum(len(g) for g in groups), len(set().union(*groups)))
+        self.assertTrue(lc.SECURITY_FIELDS <= lc.STRING_FIELDS | lc.BOOL_FIELDS)
+
+
+class ProvisionTests(Base):
+    def test_one_card_creates_configures_deploys_and_verifies(self):
+        self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"], "running:healthy")
+        card = self.provision()
+        self.assertEqual(self.api.writes(), [])
+        self.assertEqual(card["operation"], "provision_deploy")
+        self.assertEqual(core.risk_for(card), "disruptive / Coolify application provisioning and deployment")
+        job = self.approve(card)
+        self.assertEqual(job["result"]["outcome"], "deployed_verified", job)
+        create = next(b for m, p, b in self.api.calls if p == "/applications/private-github-app")
+        self.assertFalse(create["instant_deploy"])
+        self.assertEqual(create["github_app_uuid"], GH)
+        self.assertEqual([p for m, p in self.api.writes()], ["/applications/private-github-app",
+                                                              f"/applications/{NEW}/envs/bulk",
+                                                              f"/applications/{NEW}/start?force=false"])
+
+    def test_preflight_refusals_create_no_card(self):
+        for kw in ({"domains": ["https://taken.example.invalid"]}, {"name": "web"}, {"branch": "missing"},
+                   {"repository": "other/repo"}, {"env": {"API_TOKEN": "x"}}, {"settings": {"http_basic_auth_password": "x"}},
+                   {"source": "public", "repository": "https://u:p@git.example.invalid/a/b", "github_app_uuid": None}):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                self.provision(**kw)
+        with core.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
+
+    def test_waits_for_owner_secrets_then_deploys(self):
+        self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"], "running:healthy")
+        rounds = []
+
+        def observe(uuid, want=None):
+            s = Base.observe(self, uuid, want)
+            if uuid == NEW and not want:
+                rounds.append(1)
+                if len(rounds) > 2:
+                    s["env"].append(env_row("API_TOKEN", hidden=True))
+            return s
+        with patch.object(cac, "observe", observe):
+            job = self.approve(self.provision(secret_keys=["API_TOKEN"]))
+        self.assertEqual(job["result"]["outcome"], "deployed_verified", job)
+
+    def test_secret_timeout_leaves_app_undeployed(self):
+        self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"])
+        with patch.object(lc.time, "monotonic", side_effect=[0, 0, 10_000, 10_000]):
+            job = self.approve(self.provision(secret_keys=["API_TOKEN"]))
+        self.assertEqual(job["result"]["outcome"], "awaiting_secrets_timeout")
+        self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+    def test_refused_create_reports_nothing_created(self):
+        self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = lc.provision.ApiError(403)
+        job = self.approve(self.provision())
+        self.assertEqual(job["result"]["outcome"], "create_refused")
+
+
+class CloneTests(Base):
+    def test_clone_adjusts_domains_tasks_and_autodeploy(self):
+        self.apps[NEW] = observed(NEW, [], ["https://staging.example.invalid"], "running:healthy")
+        card = self.clone()
+        self.assertIn("DATABASE_URL", card["script"])
+        self.assertIn("uitgeschakeld op de kloon", card["script"])
+        job = self.approve(card)
+        self.assertEqual(job["result"]["outcome"], "deployed_verified", job)
+        patch_body = next(b for m, p, b in self.api.calls if m == "PATCH" and p == "/applications/" + NEW)
+        self.assertEqual(patch_body["domains"], "https://staging.example.invalid")
+        self.assertFalse(patch_body["is_auto_deploy_enabled"])
+        self.assertIn(("PATCH", f"/applications/{NEW}/scheduled-tasks/task0000000000000000000a"), self.api.writes())
+        clone_body = next(b for m, p, b in self.api.calls if p.endswith("/clone"))
+        self.assertFalse(clone_body["clone_volumes"])
+
+    def test_clone_needs_domains_and_refuses_own_app_and_shared_domain(self):
+        with self.assertRaises(ValueError):
+            self.clone(domains=None)
+        with self.assertRaises(ValueError):
+            self.clone(domains=["https://taken.example.invalid"])
+        with patch.dict(os.environ, {"PUBLIC_URL": "https://web.example.invalid"}), self.assertRaises(ValueError):
+            self.clone()
+
+    def test_saved_domain_mismatch_blocks_deploy(self):
+        self.apps[NEW] = observed(NEW, [], ["https://web.example.invalid"])
+        job = self.approve(self.clone())
+        self.assertEqual(job["result"]["outcome"], "created_unverified")
+        self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+
+class DeleteTests(Base):
+    def test_delete_keeps_data_by_default_and_sends_every_flag(self):
+        card = lc.prepare_delete(APP, False, False, True, True, False)
+        self.assertEqual(core.risk_for(card), "destructive / delete Coolify application")
+        job = self.approve(card)
+        self.assertEqual(job["result"]["outcome"], "deleted_verified", job)
+        path = next(p for m, p in self.api.writes() if m == "DELETE")
+        self.assertIn("delete_volumes=false", path)
+        self.assertIn("delete_backups=false", path)
+        self.assertIn("docker_cleanup=false", path)
+        self.assertIn("delete_configurations=true", path)
+
+    def test_data_delete_needs_verified_backup(self):
+        with self.assertRaises(ValueError):
+            lc.prepare_delete(APP, True, False, True, True, False)
+        import app_routines
+        now = int(time.time())
+        with core.transaction() as db:
+            app_routines.tables(db)
+            db.execute("INSERT INTO app_routines VALUES (?,?,?,?,?,?,?,?)", ("b1", APP, "paas-1", "backup", None, now, None, '{"ok": true}'))
+            db.execute("INSERT INTO app_routines VALUES (?,?,?,?,?,?,?,?)", ("v1", APP, "paas-1", "verify", None, now, "b1", '{"ok": true}'))
+        card = lc.prepare_delete(APP, True, False, True, True, False)
+        self.assertEqual(core.risk_for(card), "high / delete Coolify application and its data")
+        self.assertIn("b1", card["script"])
+
+    def test_refuses_own_app_and_running_deployment(self):
+        with patch.dict(os.environ, {"PUBLIC_URL": "https://web.example.invalid"}), self.assertRaises(ValueError):
+            lc.prepare_delete(APP, False, False, True, True, False)
+        self.deploys.return_value = {"items": [{"deployment_state": "running"}]}
+        with self.assertRaises(ValueError):
+            lc.prepare_delete(APP, False, False, True, True, False)
+
+    def test_missing_delete_permission_is_explained(self):
+        self.api.routes[("DELETE", r"/applications/" + APP + r"\?.*")] = lc.provision.ApiError(403)
+        job = self.approve(lc.prepare_delete(APP, False, False, True, True, False))
+        self.assertEqual(job["result"]["outcome"], "delete_refused")
+        self.assertIn("delete", job["result"]["output"])
+
+
+class ConfigureSettingsTests(Base):
+    def test_settings_card_flags_security_fields_and_verifies(self):
+        saved = {"uuid": APP, "fqdn": "https://web.example.invalid", "custom_docker_run_options": None}
+        self.api.routes[("GET", r"/applications/" + APP)] = lambda body: dict(saved)
+        self.api.routes[("PATCH", r"/applications/" + APP)] = lambda body: saved.update(body) or {"uuid": APP}
+        card = cac.prepare(APP, settings={"custom_docker_run_options": "--init"})
+        self.assertIn("beveiligingsrelevant", card["script"])
+        self.assertEqual(self.api.writes(), [])
+        job = self.approve(card)
+        self.assertEqual(job["result"]["outcome"], "configured_verified", job)
+        self.assertEqual(saved["custom_docker_run_options"], "--init")
+
+    def test_own_app_domains_must_keep_server_host(self):
+        with patch.dict(os.environ, {"PUBLIC_URL": "https://web.example.invalid"}), self.assertRaises(ValueError):
+            cac.prepare(APP, settings={"domains": "https://other.example.invalid"})
+
+
+if __name__ == "__main__":
+    unittest.main()

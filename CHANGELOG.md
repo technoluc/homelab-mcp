@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.0
+
+Coolify application lifecycle for Git applications (owner approval 2026-12-21; design: docs/design/v0.17-coolify-app-lifecycle.md). Uses the official Coolify REST API with the existing provisioning credential; the built-in Coolify MCP server stays off.
+
+- New card-free reads: `coolify_app_sources` (GitHub Apps, their repositories and branches; deploy keys by identity and fingerprint, never key material) and `coolify_app_inspect` (configuration without credentials, commands or values; data-related env keys, scheduled tasks, volumes, last deployment).
+- `coolify_app_provision`: one card for a complete new application from a public repository, a GitHub App or a deploy key: create (never instant-deploy), configure, owner secret entry (job stage `awaiting_secrets`, max 10 minutes, through `coolify_app_secret_link`), deploy and verify (deployment, runtime status, HTTP probe of the domains).
+- `coolify_app_clone`: one card to clone, adjust and optionally deploy and verify. Coolify copies settings and secrets server-side. New domains are required and checked against every domain on the server; scheduled tasks are disabled and auto-deploy is off on a same-branch clone unless asked; env keys that point at data are listed on the card; volume data is copied only with `clone_volumes=true`.
+- `coolify_app_delete`: always its own card. Every Coolify delete option is sent explicitly (Coolify defaults to deleting everything); volumes and backups are kept by default; deleting data needs a verified backup of the app from the last 24 hours. Refused for this server's own app and during a deployment.
+- `coolify_app_configure` takes `settings`: any Coolify application field by its API name and type, including Docker options, labels, deploy commands, networks, GPU, raw Compose and a Git source switch. Security-relevant fields are flagged on the card. Secret-valued fields are refused for now (roadmap: owner secret link).
+- New risk labels for provisioning, provisioning with deployment, delete and delete with data. Existing tools, cards and approval routes are unchanged.
+
 ## 0.16.6
 
 Findings from the 0.16.5 live acceptance. No tool name, schema, description, risk class or approval route changed.
