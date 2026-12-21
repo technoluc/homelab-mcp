@@ -838,6 +838,11 @@ def coolify_service_status(host:str,service_uuid:str,include_configuration:bool=
     else:
         # Unknown host or invalid UUID keeps the exact sequential path (same error, same audit rows).
         result={k:f() for k,f in reads.items()}
+    svc=result.get('service')
+    if isinstance(svc,dict) and 'server_uuid' in svc and core.managed_host(host):
+        # 0.16.5 acceptance: say when the service belongs to another Coolify server than this host's.
+        mapped=batch_ops.COOLIFY_SERVERS.get(host)
+        result['placement']='unmapped' if mapped is None else 'match' if mapped==svc['server_uuid'] else 'server_mismatch'
     if include_configuration:
         result['configuration']=coolify_provision.configuration_status(host,service_uuid)
     return result
