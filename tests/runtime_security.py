@@ -427,6 +427,7 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(catalog["model_visible_count"], len(public))
                     self.assertEqual(catalog["model_visible_count"] + catalog["app_only_count"], catalog["count"])
                     added={"proxmox_guest_info", "proxmox_guest_check",  # v0.14 A1/A2 candidates (read-only)
+                           "coolify_app_sources", "coolify_app_inspect", "coolify_app_provision", "coolify_app_clone", "coolify_app_delete",  # v0.17
                            "secret_sink_link", "secret_sink_status", "prepare_secret_delivery", "prepare_guest_service_action",  # v0.14 A3-A6
                            "prepare_host_onboarding", "prepare_host_offboarding", "onboarded_hosts", "onboarded_host_check",
                            "approval_inbox","routine_policy_status","routine_backup_volume","routine_verify_backup","routine_test_restore","routine_test_image",
