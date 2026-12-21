@@ -284,13 +284,24 @@ def validate_target(target, port):
 
 # Runs on selected SSH host, not the gateway. Python argv only, no shell
 # interpolation. IPv4 only in v0.9; resolve once and pin selected address.
-# No proxy, URL parsing, redirects, headers from model, auth or body reads.
+# No proxy, redirects followed, headers from model, auth or body reads.
 PROBE = r'''
-import ipaddress,json,socket,ssl,sys,time,subprocess,http.client
+import ipaddress,json,socket,ssl,sys,time,subprocess,http.client,urllib.parse
 mode,target,port,path,scheme,cidrs = json.loads(sys.argv[1])
 networks=[ipaddress.ip_network(c) for c in cidrs]
 port=int(port)
 out={"target":target,"port":port,"status":"unknown"}
+def redirect(response):
+    # Location host and a forward-auth path marker only; no path or query values leave the host.
+    loc=response.getheader("Location") or ""
+    out["redirect_present"]=bool(loc)
+    if loc:
+        try:
+            u=urllib.parse.urlsplit(loc)
+            out["redirect_host"]=(u.hostname or target)[:253]
+            out["redirect_auth_path"]=u.path.startswith(("/outpost.goauthentik.io/","/oauth2/","/application/o/authorize"))
+        except ValueError:
+            pass
 def allowed(addr):
     ip=ipaddress.ip_address(addr)
     if ip.version!=4 or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved or addr=="100.100.100.200":
@@ -328,7 +339,7 @@ try:
                             response=http.client.HTTPResponse(tls,method="HEAD")
                             response.begin()
                             out["http_status"]=response.status
-                            out["redirect_present"]=bool(response.getheader("Location"))
+                            redirect(response)
                             response.close()
                 elif mode=="http":
                     host_header=target if port==80 else target+":"+str(port)
@@ -336,7 +347,7 @@ try:
                     response=http.client.HTTPResponse(sock,method="HEAD")
                     response.begin()
                     out["http_status"]=response.status
-                    out["redirect_present"]=bool(response.getheader("Location"))
+                    redirect(response)
                     response.close()
                 out["status"]="ok"
                 out["elapsed_ms"]=round((time.monotonic()-start)*1000)
@@ -360,6 +371,10 @@ def probe(host, target, port, mode, scheme="http", path="/"):
         result=json.loads(r["output"])
         if result["status"] not in ("ok","partial","failed","unknown"):
             raise ValueError()
+        if not (isinstance(result.get("redirect_host"),str) and DNS.fullmatch(result["redirect_host"].lower())):
+            result.pop("redirect_host",None)
+        if not isinstance(result.get("redirect_auth_path"),bool):
+            result.pop("redirect_auth_path",None)
         return {"host":host,**result}
     except (ValueError,KeyError,TypeError):
         return {"host":host,"target":target,"status":"unknown","reason":"Invalid probe output"}

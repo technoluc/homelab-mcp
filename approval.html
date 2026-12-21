@@ -383,6 +383,20 @@ function reviewPresentation(a){
       verification='Controleer de opgeslagen sleutels en, bij een redeploy, de deploymentstatus.';
       break;
     }
+    case 'coolify_app_lifecycle': {
+      const operations={
+        provision:['Coolify-applicatie aanmaken','Maakt en configureert één nieuwe applicatie. Er wordt niets gedeployed.'],
+        provision_deploy:['Coolify-applicatie aanmaken en deployen','Maakt, configureert, deployt en verifieert één nieuwe applicatie met één goedkeuring.'],
+        clone:['Coolify-applicatie klonen','Kloont de applicatie met haar instellingen en geheimen (binnen Coolify) en past haar aan. Er wordt niets gedeployed.'],
+        clone_deploy:['Coolify-applicatie klonen en deployen','Kloont, past aan, deployt en verifieert de kloon met één goedkeuring.'],
+        delete:['Coolify-applicatie verwijderen','Verwijdert de applicatie definitief. Persistente data en back-ups blijven bewaard.'],
+        delete_data:['Coolify-applicatie en data verwijderen','Verwijdert de applicatie definitief, inclusief de gekozen data. Alleen terug te halen uit de genoemde back-up.']
+      };
+      if(Object.prototype.hasOwnProperty.call(operations,a.operation)){[title,explanation]=operations[a.operation];open=false;}
+      fact('Bereik','Eén applicatie, exacte opdracht hieronder');fact('Geheimen','Nooit getoond of meegestuurd');fact('Rollback','Niet automatisch');
+      verification='Controleer de getoonde bron, domeinen, data en beveiligingsrelevante velden. Geen herhaling bij onzeker resultaat.';
+      break;
+    }
     case 'coolify_provision': {
       why='Maakt, configureert of start een Coolify-resource. Elke fase vraagt afzonderlijk jouw goedkeuring.';
       const operations={
@@ -561,7 +575,7 @@ function show(a,n){
   applyReportDefault(a);
   // No external dependencies; keep the original private capability in memory only.
   el('title').textContent=a.title || 'Homelab · Uitvoering';
-  el('host').textContent=a.host+(a.dashboard_only?'':(a.action==='proxmox_power'||a.action==='proxmox_vm_create')?' · Proxmox API':(a.action==='coolify_update'||a.action==='coolify_batch_update'||a.action==='coolify_provision'||a.action==='coolify_app_config')?' · Coolify-beheer':' · '+(a.host==='qnap'?'QNAP admin/root (UID 0)':a.elevated?'sudo/root':'normale gebruiker'));
+  el('host').textContent=a.host+(a.dashboard_only?'':(a.action==='proxmox_power'||a.action==='proxmox_vm_create')?' · Proxmox API':(a.action==='coolify_update'||a.action==='coolify_batch_update'||a.action==='coolify_provision'||a.action==='coolify_app_config'||a.action==='coolify_app_lifecycle')?' · Coolify-beheer':' · '+(a.host==='qnap'?'QNAP admin/root (UID 0)':a.elevated?'sudo/root':'normale gebruiker'));
   renderImpact(a);
   if(Array.isArray(a.before))el('verify').textContent='Betrokken containers vóór update:\n'+a.before.map(c=>c.name+' · '+c.tag+' · '+c.state+' / '+c.health).join('\n');
   el('meta').textContent='Actie-ID: '+a.id+(a.service_uuid?' · Service '+a.service_uuid:'');
@@ -607,6 +621,10 @@ const riskLabels={
   'wijziging / nieuwe Proxmox-VM aanmaken':'Wijziging – nieuwe Proxmox-VM aanmaken',
   'onderbreking / Proxmox-gast':'Verstorend – Proxmox-gast afsluiten of herstarten',
   'hoog / Proxmox-gast hard stoppen':'Hoog – Proxmox-gast hard stoppen (risico op gegevensverlies)',
+  'change / Coolify application provisioning':'Wijziging – Coolify-applicatie aanmaken',
+  'disruptive / Coolify application provisioning and deployment':'Verstorend – Coolify-applicatie aanmaken en deployen',
+  'destructive / delete Coolify application':'Hoog – Coolify-applicatie verwijderen (data blijft bewaard)',
+  'high / delete Coolify application and its data':'Hoog – Coolify-applicatie en haar data verwijderen',
   'high / arbitrary shell':'Hoog – vrije shellopdracht'
 };
 // Badge colour only; the label text and backend risk stay authoritative.
@@ -644,7 +662,7 @@ function renderOutput(s,isCoolify){
   el('result').textContent=result;el('result').hidden=!result;
 }
 const labels={pending:'Wacht op jouw goedkeuring',queued:'Goedgekeurd · wacht op uitvoering',executing:'Bezig met uitvoeren',succeeded:'Uitvoering geslaagd',failed_or_unknown:'Mislukt of resultaat onzeker',rejected:'Afgewezen · niet uitgevoerd',expired:'Verlopen · niet uitgevoerd'};
-const phases={preflight:'Doel en huidige containers controleren',starting:'Coolify-update aanvragen',deployment:'Coolify-deployment volgen',verifying:'Containers, healthchecks en images verifiëren',verified:'Runtime geverifieerd',configuring:'Environment opslaan',running:'Opdracht uitvoeren'};
+const phases={preflight:'Doel en huidige containers controleren',starting:'Coolify-update aanvragen',deployment:'Coolify-deployment volgen',verifying:'Containers, healthchecks en images verifiëren',verified:'Runtime geverifieerd',configuring:'Environment opslaan',creating:'Applicatie aanmaken in Coolify',awaiting_secrets:'Wacht op jouw geheimen via secret-link',deleting:'Applicatie verwijderen',running:'Opdracht uitvoeren'};
 function schedulerMessage(s){
   const q=s.scheduler;
   if(!q||q.state!==s.state||!['queued','executing'].includes(s.state)||q.coverage!=='ledger_and_config_not_worker_liveness')return '';
@@ -710,8 +728,9 @@ function renderStatus(r){
   const isCoolify=isBatch||action.action==='coolify_update' || s.action==='coolify_update'||action.action==='coolify_provision'||s.action==='coolify_provision';
   const isAppConfig=action.action==='coolify_app_config'||s.action==='coolify_app_config';
   const isRemove=action.action==='container_remove'||s.action==='container_remove';
+  const isLifecycle=action.action==='coolify_app_lifecycle'||s.action==='coolify_app_lifecycle';
   if(d.title)el('title').textContent=d.title;
-  const stages=isRemove?['preflight','running','verifying']:isAppConfig?(action.operation==='configure'||d.redeploy===false?['preflight','configuring','verifying','verified']:['preflight','configuring','verifying','deployment','verified']):isCoolify?['preflight','starting','deployment','verifying','verified']:['running'];
+  const stages=isLifecycle?(String(action.operation||d.operation).startsWith('delete')?['preflight','deleting','verifying','verified']:['preflight','creating','configuring','verifying','deployment','verified']):isRemove?['preflight','running','verifying']:isAppConfig?(action.operation==='configure'||d.redeploy===false?['preflight','configuring','verifying','verified']:['preflight','configuring','verifying','deployment','verified']):isCoolify?['preflight','starting','deployment','verifying','verified']:['running'];
   const index=stages.indexOf(s.state==='failed_or_unknown'?(d.last_stage || s.stage):s.stage);
   el('steps').replaceChildren();
   const row=(label,status)=>{const li=document.createElement('li');li.dataset.status=status;li.textContent=(status==='done'?'✓ ':status==='active'?'● ':status==='failed'?'! ':'○ ')+label;el('steps').append(li);};

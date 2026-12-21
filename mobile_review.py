@@ -343,7 +343,7 @@ def shell_timing_html(p):
 # Presentation only: mirrors the Dutch labels in approval.html. Source status,
 # scheduler evidence and raw logs/results are never changed or hidden.
 STATUS_LABELS_NL={'pending':'Wacht op jouw goedkeuring','queued':'Goedgekeurd · wacht op uitvoering','executing':'Bezig met uitvoeren','succeeded':'Uitvoering geslaagd','failed_or_unknown':'Mislukt of resultaat onzeker','rejected':'Afgewezen · niet uitgevoerd','expired':'Verlopen · niet uitgevoerd'}
-STAGE_LABELS_NL={'preflight':'Doel en huidige containers controleren','starting':'Coolify-update aanvragen','deployment':'Coolify-deployment volgen','verifying':'Containers, healthchecks en images verifiëren','verified':'Runtime geverifieerd','configuring':'Environment opslaan','running':'Opdracht uitvoeren','completed':'Afgerond'}
+STAGE_LABELS_NL={'preflight':'Doel en huidige containers controleren','starting':'Coolify-update aanvragen','deployment':'Coolify-deployment volgen','verifying':'Containers, healthchecks en images verifiëren','verified':'Runtime geverifieerd','configuring':'Environment opslaan','creating':'Applicatie aanmaken in Coolify','awaiting_secrets':'Wacht op jouw geheimen via secret-link','deleting':'Applicatie verwijderen','running':'Opdracht uitvoeren','completed':'Afgerond'}
 SCHEDULER_REASONS_NL={'worker_capacity':'Alle uitvoeringsplaatsen bezet','active_conflict':'Wacht op een conflicterende actieve taak of workflow','earlier_conflict':'Wacht op een eerdere conflicterende taak of workflow','earlier_ready':'Een eerdere taak is eerst aan de beurt','ready_for_claim':'Geen wachtrijblokkade waargenomen','queue_expired':'Starttermijn verstreken; wacht op verwerking','executing':'Uitvoering geregistreerd'}
 
 def _count(v,minimum):
@@ -431,7 +431,7 @@ def job_status_summary_html(s):
 def review_identity_label(p):
     if p['host'] in core.NAS_HOSTS:
         return 'QNAP admin/root (UID 0)'
-    if p['action'] in ('coolify_update','coolify_batch_update','coolify_provision','coolify_app_config'):
+    if p['action'] in ('coolify_update','coolify_batch_update','coolify_provision','coolify_app_config','coolify_app_lifecycle'):
         return 'Coolify-beheer'
     if p.get('elevated') or ((p['action'] in core.ACTIONS or p['action']=='container_remove') and core.docker_needs_sudo(p['host'])):
         return 'sudo/root'
@@ -439,7 +439,7 @@ def review_identity_label(p):
 
 
 # Same Dutch risk labels as approval.html riskLabels (parity is tested).
-RISK_LABELS_NL={'change / binary upload to approved inbox':'Wijziging – bestand uploaden','sensitive / export approved file':'Gevoelig – bestand exporteren','sensitive / temporary Tailscale transfer':'Gevoelig – tijdelijke bestandsoverdracht','low':'Laag – veilige diagnostiek','change':'Wijziging – container starten','disruptive':'Verstorend – container stoppen of herstarten','disruptive / entire Coolify service stack':'Verstorend – volledige Coolify-service','disruptive / multiple entire Coolify stacks':'Verstorend – meerdere volledige Coolify-stacks','wijziging / Proxmox-gast starten':'Wijziging – Proxmox-gast starten','wijziging / nieuwe Proxmox-VM aanmaken':'Wijziging – nieuwe Proxmox-VM aanmaken','onderbreking / Proxmox-gast':'Verstorend – Proxmox-gast afsluiten of herstarten','hoog / Proxmox-gast hard stoppen':'Hoog – Proxmox-gast hard stoppen (risico op gegevensverlies)','high / arbitrary shell':'Hoog – vrije shellopdracht'}
+RISK_LABELS_NL={'change / binary upload to approved inbox':'Wijziging – bestand uploaden','sensitive / export approved file':'Gevoelig – bestand exporteren','sensitive / temporary Tailscale transfer':'Gevoelig – tijdelijke bestandsoverdracht','low':'Laag – veilige diagnostiek','change':'Wijziging – container starten','disruptive':'Verstorend – container stoppen of herstarten','disruptive / entire Coolify service stack':'Verstorend – volledige Coolify-service','disruptive / multiple entire Coolify stacks':'Verstorend – meerdere volledige Coolify-stacks','wijziging / Proxmox-gast starten':'Wijziging – Proxmox-gast starten','wijziging / nieuwe Proxmox-VM aanmaken':'Wijziging – nieuwe Proxmox-VM aanmaken','onderbreking / Proxmox-gast':'Verstorend – Proxmox-gast afsluiten of herstarten','hoog / Proxmox-gast hard stoppen':'Hoog – Proxmox-gast hard stoppen (risico op gegevensverlies)','change / Coolify application provisioning':'Wijziging – Coolify-applicatie aanmaken','disruptive / Coolify application provisioning and deployment':'Verstorend – Coolify-applicatie aanmaken en deployen','destructive / delete Coolify application':'Hoog – Coolify-applicatie verwijderen (data blijft bewaard)','high / delete Coolify application and its data':'Hoog – Coolify-applicatie en haar data verwijderen','high / arbitrary shell':'Hoog – vrije shellopdracht'}
 
 
 def risk_label(risk):

@@ -569,6 +569,11 @@ def _approval_fingerprint(db,token):
         envelope=json.loads(row[1])
         checked(envelope)
         return 'config_fingerprint',envelope['fingerprint']
+    if row and row[0]=='coolify_app_lifecycle':
+        from coolify_app_lifecycle import checked
+        envelope=json.loads(row[1])
+        checked(envelope)
+        return 'config_fingerprint',envelope['fingerprint']
     return None,None
 
 def decide(token, approve):
@@ -611,6 +616,9 @@ def execute_claimed(token,row):
             result=execute(token,json.loads(row[1]))
         elif row[2]=='coolify_app_config':
             from coolify_app_config import execute
+            result=execute(token,json.loads(row[1]))
+        elif row[2]=='coolify_app_lifecycle':
+            from coolify_app_lifecycle import execute
             result=execute(token,json.loads(row[1]))
         elif row[2]=='test_container':
             from container_tests import execute
@@ -875,6 +883,9 @@ def risk_for(action):
     if action.get('action')=='coolify_app_config':
         if action.get('operation')=='configure_redeploy': return 'disruptive / Coolify environment change and application redeploy'
         return 'change / Coolify application environment'
+    if action.get('action')=='coolify_app_lifecycle':
+        from coolify_app_lifecycle import risk
+        return risk(action.get('operation')) or 'high / unknown lifecycle operation'
     if action.get('action')=='coolify_update': return 'disruptive / entire Coolify service stack'
     if action.get('action')=='coolify_batch_update': return 'disruptive / multiple entire Coolify stacks'
     if action.get('action')=='proxmox_power':
@@ -1712,6 +1723,9 @@ def pending_approval(token):
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='coolify_app_config':
         from coolify_app_config import review
+        result.update(review(token,json.loads(a['container'])))
+    elif a['action']=='coolify_app_lifecycle':
+        from coolify_app_lifecycle import review
         result.update(review(token,json.loads(a['container'])))
     elif a['action']=='container_remove':
         from container_cleanup import review

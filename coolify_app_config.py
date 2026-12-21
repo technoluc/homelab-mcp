@@ -70,6 +70,7 @@ function mcp_app_env($a, $want) {
   return ["uuid"=>$a->uuid, "name"=>$a->name, "build_pack"=>$a->build_pack, "git_branch"=>$a->git_branch,
           "status"=>$a->status, "server_uuid"=>$a->destination?->server?->uuid,
           "server"=>$a->destination?->server?->name, "domains"=>array_values(array_unique($domains)),
+          "destination_uuid"=>$a->destination?->uuid, "environment_uuid"=>$a->environment?->uuid,
           "preview_count"=>$a->environment_variables_preview()->count(),
           "env"=>$items, "env_digest"=>hash("sha256", implode("\n", $all)),
           "other_digest"=>hash("sha256", implode("\n", $other))];
@@ -178,7 +179,28 @@ def check_key(key):
     return key
 
 
-def make_plan(app_uuid, set_env, unset, redeploy, timeout):
+def settings_value(response, key):
+    """Saved value of one Coolify field from GET /applications/{uuid}, or None if not readable."""
+    if key == "domains":
+        return hostnames([d for d in str(response.get("fqdn") or "").split(",") if d.strip()])
+    nested = response.get("settings") if isinstance(response.get("settings"), dict) else {}
+    value = response[key] if key in response else nested.get(key)
+    return None if value is None else json.dumps(value, sort_keys=True)
+
+
+def settings_match(key, wanted, saved):
+    if key == "domains":
+        return saved == hostnames([d for d in wanted.split(",") if d.strip()])
+    if saved is None:
+        return None
+    if isinstance(wanted, bool) and saved in ("0", "1"):
+        return wanted == (saved == "1")
+    return saved == json.dumps(wanted, sort_keys=True) or (isinstance(wanted, (int, str)) and saved == json.dumps(str(wanted)))
+
+
+def make_plan(app_uuid, set_env, unset, redeploy, timeout, settings=None):
+    import coolify_app_lifecycle as lifecycle
+    settings = lifecycle.check_settings(settings, frozenset({"instant_deploy"}))
     set_env = {} if set_env is None else set_env
     unset = [] if unset is None else unset
     if not isinstance(set_env, dict) or not isinstance(unset, list) or type(redeploy) is not bool:
@@ -187,7 +209,7 @@ def make_plan(app_uuid, set_env, unset, redeploy, timeout):
         raise ValueError("Timeout must be 120-1800 seconds")
     if len(set_env) + len(unset) > MAX_CHANGES:
         raise ValueError("At most sixteen environment changes")
-    if not set_env and not unset and not redeploy:
+    if not set_env and not unset and not redeploy and not settings:
         raise ValueError("No change requested")
     if len(set(unset)) != len(unset) or set(unset) & set(set_env):
         raise ValueError("A key can be set or unset once")
@@ -210,6 +232,8 @@ def make_plan(app_uuid, set_env, unset, redeploy, timeout):
         for k in ("DATA_DIR", "XDG_DATA_HOME", "HOSTS_FILE"):
             if k in set_env:
                 raise ValueError("Refused on the MCP's own application: " + k + " is fixed by the deployment")
+        if "domains" in settings and check["server_public_host"] not in hostnames([d for d in settings["domains"].split(",") if d.strip()]):
+            raise ValueError("Refused on the MCP's own application: domains must keep https://" + check["server_public_host"])
     rows = {}
     for e in s["env"]:
         rows.setdefault(e["key"], []).append(e)
@@ -230,7 +254,7 @@ def make_plan(app_uuid, set_env, unset, redeploy, timeout):
         if not isinstance(before[k]["uuid"], str) or not cf.UUID.fullmatch(before[k]["uuid"]):
             raise ValueError(k + " has no confirmed Coolify identity")
     effective_set = {k: v for k, v in set_env.items() if not before[k]["matches"]}
-    if not effective_set and not unset and not redeploy:
+    if not effective_set and not unset and not redeploy and not settings:
         raise ValueError("Configuration is already set; no action required")
     try:
         response = provision.request("GET", "/applications/" + app_uuid)
@@ -239,10 +263,14 @@ def make_plan(app_uuid, set_env, unset, redeploy, timeout):
     if not isinstance(response, dict) or response.get("uuid") != app_uuid:
         raise ValueError("Coolify API application identity not confirmed")
     app = {k: s[k] for k in ("uuid", "name", "build_pack", "git_branch", "server", "server_uuid", "domains")}
-    return {"operation": "configure", "host": host, "app": app, "set": dict(sorted(set_env.items())),
+    plan = {"operation": "configure", "host": host, "app": app, "set": dict(sorted(set_env.items())),
             "effective_set": dict(sorted(effective_set.items())), "unset": sorted(unset),
             "before": before, "env_digest": s["env_digest"], "other_digest": s["other_digest"],
             "redeploy": redeploy, "timeout": timeout, "self": check}
+    if settings:  # absent otherwise, so cards prepared before settings existed still match
+        plan.update(settings=settings, settings_before={k: settings_value(response, k) for k in settings},
+                    security_fields=sorted(k for k in settings if k in lifecycle.SECURITY_FIELDS))
+    return plan
 
 
 def digest(plan):
@@ -279,13 +307,23 @@ def review(action_id, envelope):
         lines.append("Verwijderen:")
         for k in p["unset"]:
             lines.append(f"  {k}: {shown(p['before'][k])} -> (weg)")
+    if p.get("settings"):
+        lines.append("Instellingen:")
+        for k, v in p["settings"].items():
+            text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            limit = 4000 if k in p["security_fields"] else 200
+            text = text if len(text) <= limit else text[:limit] + f"… ({len(text)} tekens; volledige waarde valt onder de scope-hash)"
+            lines.append(f"  {k}: {p['settings_before'][k] if p['settings_before'][k] is not None else '(niet leesbaar)'} -> {text}"
+                         + ("  [beveiligingsrelevant]" if k in p["security_fields"] else ""))
     lines.append("Redeploy na opslaan: " + ("ja" if p["redeploy"] else "nee"))
     for f in p.get("earlier_failures", []):
         lines.append(f"Eerdere actie {f['action_id']} eindigde als {f['outcome']}; de stand hierboven is opnieuw gelezen.")
     if p["self"]["self_app"]:
         lines.append("")
         lines.append("LET OP: dit is de applicatie van deze MCP-server zelf.")
-    impact = "Slaat uitsluitend deze environment-wijzigingen op. Geen geheime waarden. Geen automatische rollback of retry."
+    impact = "Slaat uitsluitend deze wijzigingen op. Geen geheime waarden. Geen automatische rollback of retry."
+    if p.get("security_fields"):
+        impact += " Bevat beveiligingsrelevante velden: " + ", ".join(p["security_fields"]) + "."
     if p["redeploy"]:
         impact += " Daarna een redeploy van deze ene applicatie: de dienst is kort onbereikbaar en draait daarna met de nieuwe configuratie."
         if p["self"]["self_app"]:
@@ -293,7 +331,7 @@ def review(action_id, envelope):
                        " deployment in de wachtrij staat; controleer daarna met coolify_deployment_status en auth_check.")
     else:
         impact += " Zonder redeploy merkt de draaiende dienst de wijziging pas bij de volgende deployment."
-    title = ("Coolify-config + redeploy: " if p["redeploy"] and (p["effective_set"] or p["unset"])
+    title = ("Coolify-config + redeploy: " if p["redeploy"] and (p["effective_set"] or p["unset"] or p.get("settings"))
              else "Coolify-redeploy: " if p["redeploy"] else "Coolify-config: ") + a["name"]
     return {"id": action_id, "host": p["host"], "action": KIND, "title": title,
             "script": "\n".join(lines), "impact": impact, "operation": "configure_redeploy" if p["redeploy"] else "configure",
@@ -318,8 +356,8 @@ def earlier_failures(app_uuid, limit=3):
     return rows
 
 
-def prepare(app_uuid, set_env=None, unset=None, redeploy=False, timeout=900):
-    plan = make_plan(app_uuid, set_env, unset, redeploy, timeout)
+def prepare(app_uuid, set_env=None, unset=None, redeploy=False, timeout=900, settings=None):
+    plan = make_plan(app_uuid, set_env, unset, redeploy, timeout, settings)
     previous = earlier_failures(app_uuid)
     if previous:
         plan["earlier_failures"] = previous
@@ -362,13 +400,25 @@ def execute(action_id, envelope):
 
     core.job_update(action_id, "preflight", details)
     try:
-        fresh = make_plan(a["uuid"], p["set"], p["unset"], p["redeploy"], p["timeout"])
+        fresh = make_plan(a["uuid"], p["set"], p["unset"], p["redeploy"], p["timeout"], p.get("settings"))
     except (provision.ApiError, ValueError, RuntimeError):
         return result(1, "Configuration preflight not confirmed (changed or already set); no write sent.", "blocked_preflight")
     if fresh != {k: v for k, v in p.items() if k != "earlier_failures"}:
         return result(1, "Application configuration changed after review; no write sent.", "blocked_scope_changed")
 
     try:
+        if p.get("settings"):
+            details["failed_step"] = "settings"
+            core.job_update(action_id, "configuring", details)
+            provision.request("PATCH", "/applications/" + a["uuid"], p["settings"])
+            details["last_write"] = "settings"
+            saved = provision.request("GET", "/applications/" + a["uuid"])
+            checks = {k: settings_match(k, v, settings_value(saved, k)) for k, v in p["settings"].items()}
+            details["settings_unreadable"] = sorted(k for k, ok in checks.items() if ok is None)
+            details["settings_differ"] = sorted(k for k, ok in checks.items() if ok is False)
+            if details["settings_differ"]:
+                return result(1, "Saved settings differ from the card: " + ", ".join(details["settings_differ"])
+                              + "; no redeploy. Inspect with coolify_app_inspect, no retry.", "configured_partial")
         if p["effective_set"]:
             details["failed_step"] = "set"
             core.job_update(action_id, "configuring", details)

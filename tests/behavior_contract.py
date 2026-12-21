@@ -62,6 +62,9 @@ TEXT_CHANGES_ALLOWED = {
     "prepare_container_action": (
         "v0.15: name the required full 64-character container ID (OpenBot acceptance: a name was refused); validation unchanged",
         "73e3b34879162b40c7bcd25390f836c5aba4344162250db5df57765139b77602"),
+    "coolify_app_configure": (
+        "v0.17 Coolify application lifecycle (owner 2026-12-21): optional settings for any Coolify application field, security-relevant fields flagged, secret fields refused",
+        "b5b76f206d72a678f956183213b4fcaf5743ba06b8d5eaf9f949c93d33be9fec"),
     "cup_list_updates": (
         "R2.5: describe the fresh scan; drop the phantom host parameter; name the cached read",
         "1c433202a56ec5350b7a31ea955cecf6809fcfcb889ac66e71362edc32b2714d"),
@@ -101,6 +104,12 @@ ADDITIONS_ALLOWED = {
     "client_profile:oauth_client": "0.13.3: OAuth registration label (openbot/chatgpt/claude/loopback/other/unknown); presentation only",
     "client_profile:oauth_client_basis": "0.13.3: fixed basis 'oauth_registration' for oauth_client",
     "client_profile:elicitation_modes_declared": "0.16 research: elicitation modes the request declares ([], form, url); evidence only, nothing branches on it",
+    "tool:coolify_app_sources": "v0.17: read-only Git source discovery (GitHub Apps, repositories, branches, deploy-key identities; no key material)",
+    "tool:coolify_app_inspect": "v0.17: read-only application configuration without credentials, commands or values",
+    "tool:coolify_app_provision": "v0.17: one card for create, configure, owner secret entry, deploy and verify of a Git application",
+    "tool:coolify_app_clone": "v0.17: one card for clone, adjust, deploy and verify; secrets copied inside Coolify",
+    "tool:coolify_app_delete": "v0.17: separate card for a controlled delete; data and backups kept by default",
+    "param:coolify_app_configure.settings": "v0.17: optional settings (default none = unchanged behaviour) for any Coolify application field behind the same card",
     "param:job_progress.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
     "param:job_wait.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
 }

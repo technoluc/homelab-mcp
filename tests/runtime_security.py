@@ -427,6 +427,7 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(catalog["model_visible_count"], len(public))
                     self.assertEqual(catalog["model_visible_count"] + catalog["app_only_count"], catalog["count"])
                     added={"proxmox_guest_info", "proxmox_guest_check",  # v0.14 A1/A2 candidates (read-only)
+                           "coolify_app_sources", "coolify_app_inspect", "coolify_app_provision", "coolify_app_clone", "coolify_app_delete",  # v0.17
                            "secret_sink_link", "secret_sink_status", "prepare_secret_delivery", "prepare_guest_service_action",  # v0.14 A3-A6
                            "prepare_host_onboarding", "prepare_host_offboarding", "onboarded_hosts", "onboarded_host_check",
                            "approval_inbox","routine_policy_status","routine_backup_volume","routine_verify_backup","routine_test_restore","routine_test_image",
@@ -471,7 +472,10 @@ class ReleaseVersionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(core.job_status(cancel_id)["result"]["outcome"],"cancelled_before_execution")
                     self.assertTrue(tools['coolify_provision_status'].annotations.read_only_hint)
                     self.assertTrue(tools['coolify_app_env'].annotations.read_only_hint)
-                    for n in ('coolify_create_service','coolify_deploy_service','coolify_configure_service','coolify_app_configure'):
+                    for n in ('coolify_app_sources','coolify_app_inspect'):
+                        self.assertIn(n,public)
+                        self.assertTrue(tools[n].annotations.read_only_hint)
+                    for n in ('coolify_create_service','coolify_deploy_service','coolify_configure_service','coolify_app_configure','coolify_app_provision','coolify_app_clone','coolify_app_delete'):
                         self.assertIn(n,public)
                         self.assertFalse(tools[n].annotations.read_only_hint)
                         self.assertEqual(tools[n].meta['securitySchemes'],server.AUTH_META['securitySchemes'])

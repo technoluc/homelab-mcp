@@ -134,6 +134,12 @@ ADDITIONS_ALLOWED = {
     "approval_path:prepare_host_offboarding": "card: revokes access",
     "approval_path:prepare_secret_delivery": "card: provider secret written to a host",
     "approval_path:prepare_guest_service_action": "card: service restart inside a guest (interruption)",
+    # v0.17 Coolify application lifecycle (docs/design/v0.17-coolify-app-lifecycle.md), owner approval 2026-12-21.
+    "approval_path:coolify_app_sources": "direct: GitHub Apps, repositories, branches and deploy-key identities, no key material",
+    "approval_path:coolify_app_inspect": "direct: application configuration projection without credentials, commands or values",
+    "approval_path:coolify_app_provision": "card: new application, deployment and possible public exposure (one card per bounded workflow)",
+    "approval_path:coolify_app_clone": "card: new application with copied secrets, deployment and possible public exposure",
+    "approval_path:coolify_app_delete": "card: destructive delete, always its own card",
 }
 
 

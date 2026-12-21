@@ -42,6 +42,11 @@ adds no host, address or access. Nothing to configure per host; set
 `HOMELAB_NETWORK_DISCOVERY=off` to send none of these reads (any other value than
 `on` or empty also counts as off).
 
+Coolify application verification treats a redirect to an authentication provider as an
+expected login, not a failure. The OIDC issuer host counts automatically; list the hosts
+of any other provider (comma-separated) in `HOMELAB_AUTH_REDIRECT_HOSTS`. Redirects to
+an Authentik forward-auth path (`/outpost.goauthentik.io/`) or `/oauth2/` count on any host.
+
 Validate before deploying:
 
 ```

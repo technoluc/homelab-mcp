@@ -11,6 +11,7 @@ from core import HOSTS, run, container_id, prepare, status, prepare_shell, audit
 import coolify_ops
 import coolify_provision
 import coolify_app_config
+import coolify_app_lifecycle
 import batch_ops
 import core
 import coolify_deployments
@@ -822,9 +823,44 @@ def coolify_app_env(application_uuid:str)->dict:
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
 @performance_ops.measured('tool')
-def coolify_app_configure(application_uuid:str,set:dict[str,str]|None=None,unset:list[str]|None=None,redeploy:bool=False,timeout:int=900)->ToolResult:
-    """Prepare one approval card that sets and/or removes non-secret environment variables of one Coolify application and optionally redeploys it. Read coolify_app_env first. Never pass secret values: secret-looking keys (PASSWORD, TOKEN, KEY, SECRET, ...) and Coolify-generated SERVICE_*/COOLIFY_* keys are refused; the owner sets secrets in Coolify. redeploy=true with no env change is a plain redeploy. After approval the job verifies the saved keys (by comparison on the controller, values never returned) and follows the deployment. On the MCP's own application PUBLIC_URL must keep its host and a redeploy restarts this server: the job then reports redeploy_queued_self; check coolify_deployment_status and auth_check afterwards. Requires original human approval; no retry or rollback."""
-    return card(coolify_app_config.prepare(application_uuid,set,unset,redeploy,timeout))
+def coolify_app_configure(application_uuid:str,set:dict[str,str]|None=None,unset:list[str]|None=None,redeploy:bool=False,timeout:int=900,settings:dict|None=None)->ToolResult:
+    """Prepare one approval card that changes one Coolify application: non-secret environment variables (set/unset), and/or any Coolify application field in settings (same names and types as Coolify's PATCH /applications API, e.g. domains, git_branch, build_pack, ports_exposes, health_check_*, limits_*, is_auto_deploy_enabled, custom_docker_run_options, custom_labels, pre/post_deployment_command, connect_to_docker_network, gpu, is_raw_compose_deployment_enabled, git_repository/github_app_uuid source switch); security-relevant fields are flagged on the card. Secret-valued fields (git_https_password, http_basic_auth_password, manual_webhook_secret_*) are refused. Optionally redeploys. Read coolify_app_env or coolify_app_inspect first. Never pass secret values: secret-looking keys (PASSWORD, TOKEN, KEY, SECRET, ...) and Coolify-generated SERVICE_*/COOLIFY_* keys are refused; the owner sets secrets in Coolify. redeploy=true with no env change is a plain redeploy. After approval the job verifies the saved keys (by comparison on the controller, values never returned) and follows the deployment. On the MCP's own application PUBLIC_URL must keep its host and a redeploy restarts this server: the job then reports redeploy_queued_self; check coolify_deployment_status and auth_check afterwards. Requires original human approval; no retry or rollback."""
+    return card(coolify_app_config.prepare(application_uuid,set,unset,redeploy,timeout,settings))
+
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def coolify_app_sources(github_app_uuid:str|None=None,repository:str|None=None)->dict:
+    """Discover Git sources registered in Coolify for new applications. No arguments: GitHub Apps and deploy keys (identity and public fingerprint only, never key material). With github_app_uuid: the repositories that GitHub App can reach. With github_app_uuid and repository (owner/name): its branches. Public repositories need no source. No approval needed."""
+    return coolify_app_lifecycle.sources(github_app_uuid,repository)
+
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def coolify_app_inspect(application_uuid:str)->dict:
+    """Read one Coolify application's configuration: source type and repository (credentials stripped), branch, build settings, ports, domains, health check, auto-deploy and other settings, env keys (no values), keys that point at data (DATABASE/DB/REDIS/S3/...), scheduled tasks (no commands), volumes, last deployment and whether it is this MCP's own app. Use before cloning, configuring or deleting. No approval needed."""
+    return coolify_app_lifecycle.inspect(application_uuid)
+
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def coolify_app_provision(host:str,name:str,source:str,repository:str,branch:str,build_pack:str,ports_exposes:str|None=None,domains:list[str]|None=None,settings:dict|None=None,env:dict[str,str]|None=None,secret_keys:list[str]|None=None,project_uuid:str|None=None,environment_uuid:str|None=None,destination_uuid:str|None=None,github_app_uuid:str|None=None,private_key_uuid:str|None=None,deploy:bool=True,timeout:int=900)->ToolResult:
+    """Prepare ONE approval card for a complete new Coolify Git application: create, configure, let the owner enter secrets, deploy and verify. source: public (repository https://host/owner/name), github_app (repository owner/name + github_app_uuid; private GitHub repositories) or deploy_key (repository git@host:owner/name.git + private_key_uuid). Resolve placement with coolify_list_targets and sources with coolify_app_sources. build_pack: nixpacks, railpack, static, dockerfile or dockercompose (no ports_exposes; set docker_compose_domains in settings). domains: HTTPS URLs, refused if already used on that server. settings: any further Coolify create field (see coolify_app_configure). env: non-secret values only; list secret keys in secret_keys: after creation the job waits (max 10 min, stage awaiting_secrets) while you call coolify_app_secret_link per key for the owner. deploy=false stops after configuration. After approval call job_wait. Outcomes (verification fields container, http, authentication, application): deployed_verified when every requested setting reads back equal, the application is verified (Coolify health check healthy, or a domain answers 2xx) and every domain answers or expects authentication (401/403 or a redirect to the configured authentication provider; never a failure). deployed_reachable: deployment succeeded and nothing failed, but the application itself is not verified (no health check behind authentication); deployed_unverified or deployed_unhealthy with the reason. No retry or automatic cleanup: a failed step leaves the app for a separate coolify_app_delete card."""
+    return card(coolify_app_lifecycle.prepare_provision(host,name,source,repository,branch,build_pack,ports_exposes,domains,settings,env,secret_keys,project_uuid,environment_uuid,destination_uuid,github_app_uuid,private_key_uuid,deploy,timeout))
+
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def coolify_app_clone(application_uuid:str,name:str,domains:list[str],host:str|None=None,destination_uuid:str|None=None,environment_uuid:str|None=None,settings:dict|None=None,env:dict[str,str]|None=None,secret_keys:list[str]|None=None,clone_volumes:bool=False,keep_scheduled_tasks:bool=False,auto_deploy:bool|None=None,deploy:bool=True,timeout:int=900)->ToolResult:
+    """Prepare ONE approval card that clones a Coolify application, adjusts the clone and optionally deploys and verifies it. Coolify copies settings, env vars and secrets server-side (values never pass through the model), tags, scheduled tasks and volume definitions. domains is required: new HTTPS domains for the clone, or [] for none (Compose apps: [] plus settings.docker_compose_domains). The card lists env keys that point at data (the clone shares the source's database unless you override them via env or secret_keys; a key in secret_keys counts only after a new owner secret entry, never the copied value). Scheduled tasks are disabled on the clone unless keep_scheduled_tasks; auto-deploy defaults to off when source and clone build the same branch. clone_volumes=true copies volume data and stops the source while copying. host/destination_uuid pick another Coolify server, environment_uuid moves the clone to another environment, settings changes any Coolify field (e.g. git_branch). Refused for this MCP's own application. After approval call job_wait."""
+    return card(coolify_app_lifecycle.prepare_clone(application_uuid,name,domains,host,destination_uuid,environment_uuid,settings,env,secret_keys,clone_volumes,keep_scheduled_tasks,auto_deploy,deploy,timeout))
+
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def coolify_app_delete(application_uuid:str,delete_volumes:bool=False,delete_backups:bool=False,delete_configurations:bool=True,delete_connected_networks:bool=True,docker_cleanup:bool=False)->ToolResult:
+    """Prepare a separate approval card that deletes one Coolify application for good. Defaults keep persistent volumes and backups. delete_volumes or delete_backups=true needs a successful app_backup + app_backup_verify of this app from the last 24 hours (both card-free). Refused for this MCP's own application and while a deployment is queued or running. Every Coolify delete option is sent explicitly. After approval call job_wait; the job verifies that Coolify no longer knows the app, its containers and routing are gone, and volumes and backups are kept or deleted as agreed."""
+    return card(coolify_app_lifecycle.prepare_delete(application_uuid,delete_volumes,delete_backups,delete_configurations,delete_connected_networks,docker_cleanup))
 
 
 @mcp.tool(annotations=RO, meta=AUTH_META)
