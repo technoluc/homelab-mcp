@@ -7,6 +7,7 @@ Phase 8 preparation. No tool name, schema, description, risk class or approval r
 - The Cloudflare API token for `prepare_secret_delivery` can come from the Coolify secret `CLOUDFLARE_API_TOKEN` (`CLOUDFLARE_API_TOKEN_SOURCE=env`, entered with `coolify_app_secret_link`) instead of a file placed over SSH. The file stays the default.
 - `coolify_app_configure` accepts owner switches whose name holds a secret word but whose value is a fixed vocabulary (`HOMELAB_SECRET_SINKS` with known sink names, `*_SECRET_SOURCE`/`*_TOKEN_SOURCE` with `env` or `file`), so activating phase 7 is one deploy card instead of a secret link plus a card. Any other value under such a name is still refused.
 - `CLOUDFLARE_API_TOKEN` and `ARCANE_INVENTORY_API_KEY` values are redacted from stored job output like the other server secrets.
+- Fix (phase 7 live acceptance): secret sinks on password-sudo hosts failed with every write, because the writer relied on a cached sudo credential that `sudo -k` never records (sudo-rs, the Ubuntu 26.04 default, and classic sudo). Each sudo now gets the password line itself; a separate check that sees only that line still keeps a wrong password away from the secret. A refused sudo now reports `refused_sudo` instead of the misleading `refused_target`.
 
 ## 0.16.6
 

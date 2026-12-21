@@ -123,16 +123,18 @@ class WriterScriptTests(unittest.TestCase):
 
 
 class PasswordSudoWrapperTests(unittest.TestCase):
-    """Phase 7: on password-sudo hosts only the first stdin line reaches sudo -S; the secret goes to the writer."""
+    """Phase 7: on password-sudo hosts only the password line reaches sudo -S; the secret goes to the writer.
+    The fake sudo behaves like sudo-rs and classic sudo: -k never caches (so sudo -n always fails), -S reads one
+    line per attempt and retries on further lines after a wrong password (3 tries)."""
 
     def run_wrapper(self, password, payload=b'synthetic-secret-line\n'):
         d = Path(self.enterContext(tempfile.TemporaryDirectory()))
         sudo = d / 'sudo'
         sudo.write_text('#!/bin/sh\nm="$MARK"\n'
-                        'if [ "$1" = -k ]; then IFS= read -r pw; { printf "%s\\n" "$pw"; cat; } > "$m.seen"; '
-                        '[ "$pw" = right ] && touch "$m" && exit 0; exit 1; fi\n'
-                        'if [ "$1" = -n ] && [ "$2" = true ]; then [ -e "$m" ]; exit $?; fi\n'
-                        'if [ "$1" = -n ] && [ "$2" = -- ]; then shift 2; [ -e "$m" ] || exit 1; exec "$@"; fi\nexit 2\n')
+                        '[ "$1" = -k ] && [ "$2" = -S ] && [ "$3" = -p ] && [ -z "$4" ] && [ "$5" = -- ] || exit 2\n'
+                        'shift 5; n=0\n'
+                        'while :; do IFS= read -r pw || exit 1; printf "%s\\n" "$pw" >> "$m.seen"; '
+                        '[ "$pw" = right ] && exec "$@"; n=$((n+1)); [ $n -ge 3 ] && exit 1; done\n')
         sudo.chmod(0o700)
         out = d / 'written'
         env = {**os.environ, 'PATH': str(d) + os.pathsep + os.environ['PATH'], 'MARK': str(d / 'mark')}
@@ -146,13 +148,23 @@ class PasswordSudoWrapperTests(unittest.TestCase):
         p, out, seen = self.run_wrapper(b'right')
         self.assertEqual(p.stdout.decode().split()[-1], 'STORED_VERIFIED')
         self.assertEqual(out.read_bytes(), b'synthetic-secret-line\n')
-        self.assertEqual(seen, b'right\n')  # sudo -S saw the password line and nothing else
+        self.assertEqual(seen, b'right\n' * 2)  # check + writer; sudo -S saw only password lines
 
     def test_wrong_password_never_reads_the_secret(self):
         p, out, seen = self.run_wrapper(b'wrong')
         self.assertEqual(p.stdout.decode().split()[-1], 'REFUSED_SUDO')
         self.assertFalse(out.exists())
-        self.assertNotIn(b'synthetic-secret-line', seen)
+        self.assertEqual(seen, b'wrong\n')  # the check got EOF after one line; the writer never ran
+
+    def test_no_cached_sudo_credential_is_needed(self):
+        # sudo -k records no timestamp (sudo-rs, Ubuntu 26.04 default): the wrapper must not rely on sudo -n
+        self.assertNotIn('sudo -n', ss.PASSWORD_SUDO_WRAPPER)
+        self.assertNotIn(' -v', ss.PASSWORD_SUDO_WRAPPER)
+
+    def test_refused_sudo_has_its_own_outcome(self):
+        self.assertEqual(ss._WORDS['REFUSED_SUDO'], 'refused_sudo')
+        self.assertIn('refused_sudo', ss.OUTCOMES)
+        self.assertIn('udo', ss.OUTCOME_TEXT['refused_sudo'])
 
 
 class PolicyTests(unittest.TestCase):
