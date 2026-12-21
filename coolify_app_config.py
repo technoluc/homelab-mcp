@@ -70,6 +70,7 @@ function mcp_app_env($a, $want) {
   return ["uuid"=>$a->uuid, "name"=>$a->name, "build_pack"=>$a->build_pack, "git_branch"=>$a->git_branch,
           "status"=>$a->status, "server_uuid"=>$a->destination?->server?->uuid,
           "server"=>$a->destination?->server?->name, "domains"=>array_values(array_unique($domains)),
+          "destination_uuid"=>$a->destination?->uuid, "environment_uuid"=>$a->environment?->uuid,
           "preview_count"=>$a->environment_variables_preview()->count(),
           "env"=>$items, "env_digest"=>hash("sha256", implode("\n", $all)),
           "other_digest"=>hash("sha256", implode("\n", $other))];

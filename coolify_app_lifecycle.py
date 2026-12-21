@@ -32,6 +32,8 @@ BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 PORTS = re.compile(r"[0-9]{1,5}(,[0-9]{1,5}){0,15}\Z")
 DEPLOY_ACTIVE = ("pending", "running")
 DEPLOY_DONE = ("succeeded", "failed", "cancelled")
+SECRET_WAIT = 600  # seconds the job waits for the owner's secret links
+DELETE_WAIT = 180  # seconds the job waits for Coolify to finish a delete
 
 # Fields of PATCH /applications/{uuid} in Coolify 4.7.13 (plus create-only
 # autogenerate_domain/static_image), by JSON type. Coolify validates values.
@@ -105,6 +107,9 @@ def check_settings(settings, forbid=frozenset()):
             raise ValueError("Unknown Coolify application field " + repr(k)[:60])
         if not ok:
             raise ValueError("Invalid value type for " + k)
+        if core.redact(json.dumps(v, ensure_ascii=False)) != json.dumps(v, ensure_ascii=False):
+            raise ValueError(k + " seems to contain a secret (password/token=, --password, URL credentials or a private key). "
+                             "Put the secret in an env var via secret_keys and reference it instead")
         out[k] = v
     return dict(sorted(out.items()))
 
@@ -306,7 +311,8 @@ def inspect(app_uuid):
         out["last_deployment"] = latest[0] if latest else None
     except (ValueError, RuntimeError):
         out["last_deployment"] = None
-    out["note"] = ("No credentials, commands or secret values are returned. Clone with coolify_app_clone, change with "
+    out = core._redact_tree(out)
+    out["note"] = ("No credentials or secret values are returned; free text fields are redacted. Clone with coolify_app_clone, change with "
                    "coolify_app_configure(settings=...), delete with coolify_app_delete.")
     return out
 
@@ -446,7 +452,8 @@ def make_clone(app_uuid, name, domains, host, destination_uuid, environment_uuid
     return {"operation": "clone", "host": t["host"], "target": t, "name": name,
             "source_app": {"uuid": app_uuid, "name": s["name"], "host": src_host, "build_pack": r.get("build_pack"),
                            "git_branch": r.get("git_branch"), "domains": s["domains"],
-                           "repository": strip_userinfo(r.get("git_repository"))},
+                           "environment_uuid": s.get("environment_uuid"),
+                           "repository": core.redact(strip_userinfo(r.get("git_repository")) or "")},
             "environment_uuid": environment_uuid, "domains": domains, "domain_hosts": hosts, "branch": branch,
             "settings": settings, "security_fields": flags(settings), "env": env, "secret_keys": secret_keys,
             "clone_volumes": clone_volumes, "volumes": vols, "scheduled_tasks": tasks,
@@ -508,7 +515,7 @@ def make_delete(app_uuid, delete_volumes, delete_backups, delete_configurations,
         if backup is None:
             raise ValueError("Deleting data needs a verified backup of this application from the last 24 hours: "
                              "run app_backup, then app_backup_verify (no card), and prepare again")
-    return {"operation": "delete", "host": host, "app": {"uuid": app_uuid, "name": s["name"], "build_pack": r.get("build_pack"),
+    return {"operation": "delete", "host": host, "server_uuid": s["server_uuid"], "app": {"uuid": app_uuid, "name": s["name"], "build_pack": r.get("build_pack"),
                                                          "domains": s["domains"], "status": s["status"]},
             "options": opts, "volumes": storages(app_uuid)["volumes"], "scheduled_tasks": scheduled_tasks(app_uuid),
             "backup_id": backup}
@@ -642,14 +649,23 @@ def prepare_delete(*args):
 
 # ---------- execution ----------
 
-def wait_secrets(action_id, details, app_uuid, keys, limit=600):
+def stored_secrets(app_uuid, since):
+    """Keys the owner stored and the controller verified through a secret link since `since`."""
+    import secret_entry
+    with core.transaction() as db:
+        secret_entry.tables(db)
+        rows = db.execute("SELECT key FROM web_secret_slots WHERE app_uuid=? AND state='stored_verified' AND finished>=?",
+                          (app_uuid, since)).fetchall()
+    return {k for (k,) in rows}
+
+
+def wait_secrets(action_id, details, app_uuid, keys, since):
+    """A value copied by a clone or present before is no proof: each key needs a new verified secret entry."""
     if not keys:
         return True
-    deadline = time.monotonic() + limit
+    deadline = time.monotonic() + SECRET_WAIT
     while True:
-        s = cac.observe(app_uuid)
-        present = {e["key"] for e in s["env"] if not e["empty"]}
-        missing = [k for k in keys if k not in present]
+        missing = [k for k in keys if k not in stored_secrets(app_uuid, since)]
         details["secret_keys_missing"] = missing
         if not missing:
             return True
@@ -692,6 +708,107 @@ def probe_domains(host, hosts):
     return out
 
 
+# http_probe health -> what it proves about the application.
+HTTP_CLASS = {"healthy": "healthy", "auth_required": "auth_required", "redirect": "reachable",
+              "inconclusive": "reachable", "degraded": "reachable", "unhealthy": "unhealthy"}
+
+
+def verify_runtime(details, uuid, host, hosts, unreadable=()):
+    """(exit code, outcome, text). Verified only when runtime and every domain are positively confirmed."""
+    status = "unknown"
+    for _ in range(12):  # Coolify needs a moment after the deployment to report container health
+        try:
+            status = str(cac.observe(uuid)["status"])
+        except (ValueError, RuntimeError):
+            status = "unknown"
+        if status in ("running:healthy", "running:unhealthy") or not status.startswith("running"):
+            break
+        time.sleep(5)
+    http = {h: HTTP_CLASS.get(v, "unverified") for h, v in probe_domains(host, hosts).items()}
+    runtime = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or not status.startswith("running")
+               else "running_health_unknown")
+    details.update(app_status=status, runtime=runtime, http=http)
+    text = "runtime " + status + (", HTTP " + ", ".join(f"{h} {c}" for h, c in http.items()) if http else ", no domains")
+    if runtime == "unhealthy" or "unhealthy" in http.values():
+        return 1, "deployed_unhealthy", text + ". Read coolify_deployment_logs."
+    confirmed = all(c in ("healthy", "auth_required") for c in http.values()) and (runtime == "healthy" or (http and runtime == "running_health_unknown"))
+    if confirmed and not unreadable:
+        return 0, "deployed_verified", text + "."
+    gaps = [f"{h}: {c}" for h, c in http.items() if c not in ("healthy", "auth_required")]
+    if runtime != "healthy" and not (http and confirmed):
+        gaps.append("container health not reported")
+    if unreadable:
+        gaps.append("settings not readable back: " + ", ".join(unreadable))
+    return 1, "deployed_unverified", text + ". Not verified: " + "; ".join(gaps) + "."
+
+
+def repo_key(value):
+    v = (strip_userinfo(value) or "").strip().lower().rstrip("/")
+    v = v[:-4] if v.endswith(".git") else v
+    return re.sub(r"^https://github\.com/", "", v)
+
+
+NOT_COMPARED = frozenset({"domains", "docker_compose_domains", "autogenerate_domain"})  # domains are checked on the projection
+
+
+def verify_saved(p, uuid, s):
+    """Compare the saved application with the card: placement, source, branch, settings, auto-deploy, tasks."""
+    r = read_app(uuid)
+    t = p["target"]
+    want = dict(p["settings"], name=p["name"])
+    differ, unreadable = [], []
+    if p["operation"] == "provision":
+        want.update(git_branch=p["branch"], build_pack=p["build_pack"])
+        if p["ports_exposes"]:
+            want["ports_exposes"] = p["ports_exposes"]
+        if repo_key(r.get("git_repository")) != repo_key(p["source"]["repository"]):
+            differ.append("git_repository")
+        if source_type(r) != p["source"]["type"]:
+            differ.append("source")
+        environment = t["environment_uuid"]
+    else:
+        want["is_auto_deploy_enabled"] = p["auto_deploy"]
+        if "git_repository" not in p["settings"] and repo_key(r.get("git_repository")) != repo_key(p["source_app"]["repository"]):
+            differ.append("git_repository")
+        environment = p["environment_uuid"] or p["source_app"].get("environment_uuid")
+        tasks = scheduled_tasks(uuid)
+        if len(tasks) != len(p["scheduled_tasks"]) or (not p["keep_scheduled_tasks"] and any(x["enabled"] for x in tasks)):
+            differ.append("scheduled_tasks")
+    if s.get("server_uuid") != t["server_uuid"] or s.get("destination_uuid") != t["destination_uuid"]:
+        differ.append("placement")
+    if environment and s.get("environment_uuid") != environment:
+        differ.append("environment")
+    for k, v in want.items():
+        if k in NOT_COMPARED:
+            continue
+        ok = cac.settings_match(k, v, cac.settings_value(r, k))
+        (unreadable if ok is None else differ if ok is False else []).append(k)
+    return sorted(differ), sorted(unreadable)
+
+
+def docker_names(host, what, uuid):
+    """Container or volume names on the host that carry this application's uuid."""
+    cf.valid_uuid(uuid)
+    argv = (["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=" + uuid] if what == "containers"
+            else ["docker", "volume", "ls", "-q", "--filter", "name=" + uuid])
+
+    def name(line):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", line):
+            raise ValueError("Unexpected docker name")
+        return line
+    r = core.run(host, argv, projection=core.ProjectedLines(name, 300))
+    if r.get("exit_code") != 0 or r.get("projection_complete") is not True:
+        raise RuntimeError("Docker listing not confirmed")
+    return sorted(r["projection_records"])
+
+
+def local_backups(app_uuid):
+    import app_routines
+    with core.transaction() as db:
+        app_routines.tables(db)
+        return db.execute("SELECT COUNT(*) FROM app_routines WHERE app=? AND mode='backup'", (app_uuid,)).fetchone()[0]
+
+
 def execute(action_id, envelope):
     p = checked(envelope)
     if p["operation"] == "delete":
@@ -703,6 +820,7 @@ def execute(action_id, envelope):
         return {"exit_code": code, "output": message, "outcome": outcome, "verification": details}
 
     core.job_update(action_id, "preflight", details)
+    started = int(time.time())
     try:
         name_free(p["name"])
         free_domains(p["target"]["server_uuid"], p["domain_hosts"])
@@ -761,6 +879,11 @@ def execute(action_id, envelope):
         if not set(p["domain_hosts"]) <= set(saved) or (saved != p["domain_hosts"] and not p["settings"].get("autogenerate_domain")):
             details["domains_saved"] = s["domains"]
             return result(1, "Application " + uuid + " created; saved domains differ from the plan. Not deployed.", "created_unverified")
+        differ, unreadable = verify_saved(p, uuid, s)
+        details["settings_differ"], details["settings_unreadable"] = differ, unreadable
+        if differ:
+            return result(1, "Application " + uuid + " created; saved configuration differs from the card: " + ", ".join(differ)
+                          + ". Not deployed; inspect with coolify_app_inspect.", "created_unverified")
         details["configured"] = True
     except provision.ApiError as e:
         details["api_status"] = e.status
@@ -775,12 +898,15 @@ def execute(action_id, envelope):
                       + "outcome of step " + details.get("failed_step", "verify") + " not confirmed. Check coolify_list_applications before any new attempt.",
                       "created_partial" if made else "create_unconfirmed")
 
-    if not wait_secrets(action_id, details, uuid, p["secret_keys"]):
+    if not wait_secrets(action_id, details, uuid, p["secret_keys"], started):
         return result(1, "Application " + uuid + " configured, but secrets " + ", ".join(details["secret_keys_missing"])
                       + " were not entered in time. Not deployed; enter them and redeploy with coolify_app_configure.", "awaiting_secrets_timeout")
     if not p["deploy"]:
+        if unreadable:
+            return result(1, "Application " + uuid + " created and configured; not deployed (as planned). Not verifiable: "
+                          + ", ".join(unreadable) + ".", "created_unverified")
         core.job_update(action_id, "verified", details)
-        return result(0, "Application " + uuid + " created and configured; not deployed (as planned).", "created_verified")
+        return result(0, "Application " + uuid + " created and configured; every requested setting verified; not deployed (as planned).", "created_verified")
     try:
         core.job_update(action_id, "deployment", details)
         state = follow(action_id, details, uuid, p["timeout"])
@@ -793,16 +919,10 @@ def execute(action_id, envelope):
         return result(124 if state not in ("failed", "cancelled") else 1,
                       "Application " + uuid + " configured; deployment " + state + ". Read coolify_deployment_logs.", "deployment_failed")
     core.job_update(action_id, "verifying", details)
-    try:
-        status = str(cac.observe(uuid)["status"])
-    except (ValueError, RuntimeError):
-        status = "unknown"
-    details["app_status"] = status
-    details["http"] = probe_domains(p["host"], p["domain_hosts"])
-    if not status.startswith("running") or "unhealthy" in details["http"].values():
-        return result(1, "Deployment succeeded, but the application reports " + status + " / HTTP " + json.dumps(details["http"]) + ".", "deployed_unverified")
-    core.job_update(action_id, "verified", details)
-    return result(0, "Application " + uuid + " deployed and verified (" + status + ").", "deployed_verified")
+    code, outcome, summary = verify_runtime(details, uuid, p["host"], p["domain_hosts"], unreadable)
+    if code == 0:
+        core.job_update(action_id, "verified", details)
+    return result(code, "Application " + uuid + ": deployment succeeded; " + summary, outcome)
 
 
 def execute_delete(action_id, p, envelope):
@@ -821,6 +941,12 @@ def execute_delete(action_id, p, envelope):
     if fresh["app"]["name"] != a["name"] or fresh["host"] != p["host"]:
         return result(1, "Application changed after review; nothing deleted.", "blocked_scope_changed")
     try:
+        volumes_before = docker_names(p["host"], "volumes", a["uuid"])
+        details["volumes_before"] = volumes_before
+        details["local_backups_before"] = local_backups(a["uuid"])
+    except (ValueError, RuntimeError):
+        return result(1, "Could not list the application's volumes before deleting; nothing deleted.", "blocked_preflight")
+    try:
         core.job_update(action_id, "deleting", details)
         query = "&".join(f"{k}={'true' if v else 'false'}" for k, v in o.items())
         api("DELETE", f"/applications/{a['uuid']}?{query}")
@@ -831,16 +957,33 @@ def execute_delete(action_id, p, envelope):
     except (ValueError, RuntimeError):
         return result(1, "Delete submission not confirmed; check coolify_app_inspect.", "delete_unconfirmed")
     core.job_update(action_id, "verifying", details)
-    deadline = time.monotonic() + 180
-    while time.monotonic() < deadline:
+    hosts = cac.hostnames(a["domains"])
+    deadline = time.monotonic() + DELETE_WAIT
+    checks = {}
+    while True:
         try:
-            read_app(a["uuid"])
-        except provision.ApiError as e:
-            if e.status == 404:
-                core.job_update(action_id, "verified", details)
-                return result(0, "Application deleted; Coolify no longer knows it. Volumes "
-                              + ("deleted" if o["delete_volumes"] else "kept") + ".", "deleted_verified")
+            try:
+                read_app(a["uuid"])
+                checks["api_gone"] = False
+            except provision.ApiError as e:
+                checks["api_gone"] = e.status == 404
+            checks["containers_gone"] = not docker_names(p["host"], "containers", a["uuid"])
+            checks["routing_gone"] = not set(hosts) & server_domains(fresh["server_uuid"])
+            left = docker_names(p["host"], "volumes", a["uuid"])
+            checks["volumes_as_agreed"] = (not left) if o["delete_volumes"] else set(details["volumes_before"]) <= set(left)
+            checks["local_backups_kept"] = local_backups(a["uuid"]) == details["local_backups_before"]
         except (ValueError, RuntimeError):
-            pass
+            checks["listing"] = "not confirmed"
+        details["checks"] = dict(checks)
+        if all(v is True for v in checks.values()):
+            core.job_update(action_id, "verified", details)
+            return result(0, "Application deleted and verified: gone from Coolify, no containers, no routing for "
+                          + (", ".join(hosts) or "(no domains)") + "; volumes " + ("deleted" if o["delete_volumes"] else "kept")
+                          + ", backups kept.", "deleted_verified")
+        if time.monotonic() >= deadline:
+            break
         time.sleep(5)
-    return result(124, "Delete queued, but the application still exists after 3 minutes; check coolify_app_inspect.", "delete_unconfirmed")
+        checks.pop("listing", None)
+    open_checks = [k for k, v in details.get("checks", {}).items() if v is not True]
+    return result(124, "Delete sent, but not everything is confirmed in time: " + ", ".join(open_checks)
+                  + ". Check coolify_app_inspect and the host.", "delete_unconfirmed")

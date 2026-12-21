@@ -32,6 +32,7 @@ def env_row(key, value="x", hidden=False, matches=None):
 def observed(uuid, env=(), domains=(), status="exited", name="web"):
     return {"uuid": uuid, "name": name, "build_pack": "dockerfile", "git_branch": "main", "status": status,
             "server_uuid": SERVER, "server": "paas-1", "domains": list(domains), "preview_count": 0,
+            "destination_uuid": TARGET["destination_uuid"], "environment_uuid": TARGET["environment_uuid"],
             "env": list(env), "env_digest": "d" * 64, "other_digest": "o" * 64}
 
 
@@ -76,15 +77,15 @@ class Base(unittest.TestCase):
             ("GET", r"/applications/" + APP): {"uuid": APP, "build_pack": "dockerfile", "git_branch": "main",
                                                "git_repository": "https://user:tok@git.example.invalid/example/site",
                                                "fqdn": "https://web.example.invalid", "private_key_id": None},
-            ("GET", r"/applications/[a-z0-9]+/scheduled-tasks"): [{"uuid": "task0000000000000000000a", "name": "nightly",
-                                                                    "frequency": "@daily", "enabled": True, "command": "run-hidden-cmd"}],
+            ("GET", r"/applications/" + NEW): lambda body: dict(self.saved),
+            ("GET", r"/applications/([a-z0-9]+)/scheduled-tasks"): self.get_tasks,
             ("GET", r"/applications/[a-z0-9]+/storages"): {"persistent_storages": [{"name": "data", "mount_path": "/data"}],
                                                             "file_storages": []},
-            ("POST", r"/applications/(public|private-github-app|private-deploy-key)"): {"uuid": NEW},
-            ("POST", r"/applications/" + APP + "/clone"): {"uuid": NEW},
+            ("POST", r"/applications/(public|private-github-app|private-deploy-key)"): self.create,
+            ("POST", r"/applications/" + APP + "/clone"): self.clone_app,
             ("POST", r"/applications/" + NEW + r"/move"): {"message": "ok"},
-            ("PATCH", r"/applications/" + NEW): {"uuid": NEW},
-            ("PATCH", r"/applications/" + NEW + r"/scheduled-tasks/.*"): {"uuid": "task"},
+            ("PATCH", r"/applications/" + NEW): lambda body: self.saved.update(body) or {"uuid": NEW},
+            ("PATCH", r"/applications/" + NEW + r"/scheduled-tasks/.*"): self.disable_task,
             ("PATCH", r"/applications/" + NEW + r"/envs/bulk"): [],
             ("POST", r"/applications/" + NEW + r"/start\?force=false"): {"deployment_uuid": "dep00000000000000000000a"},
             ("DELETE", r"/applications/" + APP + r"\?.*"): self.mark_deleted,
@@ -108,6 +109,37 @@ class Base(unittest.TestCase):
         self.apps = {APP: observed(APP, [env_row("DATABASE_URL", hidden=True), env_row("TZ", "UTC")],
                                    ["https://web.example.invalid"], "running:healthy")}
         self.enterContext(patch.object(cac, "observe", self.observe))
+        self.saved = {}
+        self.tasks = {APP: [{"uuid": "task0000000000000000000a", "name": "nightly", "frequency": "@daily",
+                             "enabled": True, "command": "run-hidden-cmd"}]}
+        self.volumes = ["%s-data" % APP]
+        self.enterContext(patch.object(lc, "docker_names", self.docker_names))
+
+    def docker_names(self, host, what, uuid):
+        if what == "containers":
+            return [] if self.api.deleted else [uuid + "-web"]
+        return list(self.volumes)
+
+    def get_tasks(self, body):
+        path = self.api.calls[-1][1]
+        return json.loads(json.dumps(self.tasks.get(path.split("/")[2], [])))
+
+    def disable_task(self, body):
+        for t in self.tasks.get(NEW, []):
+            t.update(body)
+        return {"uuid": "task"}
+
+    def create(self, body):
+        self.saved = {"uuid": NEW, "source_id": 3 if "github_app_uuid" in body else 0, "source_type": "App\\Models\\GithubApp",
+                      "private_key_id": 7 if "private_key_uuid" in body else None,
+                      **{k: v for k, v in body.items() if k not in ("instant_deploy", "github_app_uuid", "private_key_uuid")}}
+        return {"uuid": NEW}
+
+    def clone_app(self, body):
+        self.saved = {"uuid": NEW, "name": body["name"], "git_branch": "main", "build_pack": "dockerfile",
+                      "git_repository": "https://user:tok@git.example.invalid/example/site", "is_auto_deploy_enabled": True}
+        self.tasks[NEW] = json.loads(json.dumps(self.tasks[APP]))
+        return {"uuid": NEW}
 
     def mark_deleted(self, body):
         self.api.deleted = True
@@ -119,6 +151,13 @@ class Base(unittest.TestCase):
             if want and e["key"] in want:
                 e["matches_requested"] = True
         return s
+
+    def store_secret(self, app, key, finished):
+        import secret_entry
+        with core.transaction() as db:
+            secret_entry.tables(db)
+            db.execute("INSERT INTO web_secret_slots VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("slot-" + key + str(finished), app, "x", key, 0, finished + 600, "stored_verified", "stored_verified", finished))
 
     def approve(self, card):
         nonce = core.issue_card(card)
@@ -159,6 +198,9 @@ class ReadTests(Base):
         text = json.dumps(out)
         self.assertNotIn("tok", out["repository"])
         self.assertNotIn("run-hidden-cmd", text)
+        self.api.routes[("GET", r"/applications/" + APP)] = {"uuid": APP, "start_command": "app --password hunter2",
+                                                              "git_repository": "https://u:p@git.example.invalid/a/b"}
+        self.assertNotIn("hunter2", json.dumps(lc.inspect(APP)))
         self.assertEqual(out["data_keys"], ["DATABASE_URL"])
         self.assertEqual(self.api.writes(), [])
 
@@ -169,6 +211,9 @@ class SettingsTests(unittest.TestCase):
                                 "health_check_interval": 30, "docker_compose_domains": [{"name": "web", "domain": "https://a.example.invalid"}]})
         self.assertEqual(list(ok), sorted(ok))
         for bad in ({"git_https_password": "x"}, {"manual_webhook_secret_github": "x"}, {"nope": 1},
+                    {"pre_deployment_command": "curl -H 'Authorization: Bearer x' https://a.example.invalid"},
+                    {"custom_docker_run_options": "--env PASSWORD=hunter2"}, {"start_command": "app --token abc"},
+                    {"git_repository": "https://u:p@git.example.invalid/a/b"},
                     {"is_gpu_enabled": "yes"}, {"health_check_interval": True}, {"name": 1}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 lc.check_settings(bad)
@@ -207,24 +252,62 @@ class ProvisionTests(Base):
     def test_waits_for_owner_secrets_then_deploys(self):
         self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"], "running:healthy")
         rounds = []
+        real = lc.stored_secrets
 
-        def observe(uuid, want=None):
-            s = Base.observe(self, uuid, want)
-            if uuid == NEW and not want:
-                rounds.append(1)
-                if len(rounds) > 2:
-                    s["env"].append(env_row("API_TOKEN", hidden=True))
-            return s
-        with patch.object(cac, "observe", observe):
+        def stored(app, since):
+            rounds.append(1)
+            if len(rounds) == 3:
+                self.store_secret(NEW, "API_TOKEN", since)
+            return real(app, since)
+        with patch.object(lc, "stored_secrets", stored):
             job = self.approve(self.provision(secret_keys=["API_TOKEN"]))
         self.assertEqual(job["result"]["outcome"], "deployed_verified", job)
+        self.assertGreaterEqual(len(rounds), 3)
+        with core.transaction() as db:  # one card for the whole workflow, no follow-up approvals
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 1)
 
     def test_secret_timeout_leaves_app_undeployed(self):
         self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"])
-        with patch.object(lc.time, "monotonic", side_effect=[0, 0, 10_000, 10_000]):
+        with patch.object(lc, "SECRET_WAIT", 0):
             job = self.approve(self.provision(secret_keys=["API_TOKEN"]))
         self.assertEqual(job["result"]["outcome"], "awaiting_secrets_timeout")
         self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+    def test_runtime_and_http_states_are_distinguished(self):
+        cases = [("running:unhealthy", "healthy", "deployed_unhealthy"), ("running:healthy", "unhealthy", "deployed_unhealthy"),
+                 ("running:healthy", "redirect", "deployed_unverified"), ("running:healthy", "unknown", "deployed_unverified"),
+                 ("running:unknown", "auth_required", "deployed_verified"), ("running:healthy", "auth_required", "deployed_verified")]
+        for status, http, outcome in cases:
+            with self.subTest(status=status, http=http):
+                self.apps[NEW] = observed(NEW, [], ["https://site.example.invalid"], status)
+                with patch.object(lc, "probe_domains", lambda host, hosts: {h: http for h in hosts}):
+                    details = {}
+                    code, got, text = lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])
+                self.assertEqual(got, outcome, text)
+                self.assertEqual(code == 0, outcome == "deployed_verified")
+
+    def test_unknown_health_without_domains_is_not_verified(self):
+        self.apps[NEW] = observed(NEW, [], [], "running:unknown")
+        self.assertEqual(lc.verify_runtime({}, NEW, "paas-1", [])[1], "deployed_unverified")
+
+    def test_saved_settings_that_differ_block_deploy(self):
+        self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"], "running:healthy")
+        real = self.create
+        self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = (
+            lambda body: real(body) and self.saved.update(git_branch="other") or {"uuid": NEW})
+        job = self.approve(self.provision())
+        self.assertEqual(job["result"]["outcome"], "created_unverified", job)
+        self.assertIn("git_branch", job["result"]["output"])
+        self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+    def test_unreadable_setting_is_never_reported_verified(self):
+        self.apps[NEW] = observed(NEW, [env_row("TZ", "Europe/Amsterdam")], ["https://site.example.invalid"], "running:healthy")
+        real = self.create
+        self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = (
+            lambda body: real(body) and self.saved.pop("custom_labels", None) and {"uuid": NEW} or {"uuid": NEW})
+        job = self.approve(self.provision(settings={"custom_labels": "dHJhZWZpaw=="}))
+        self.assertEqual(job["result"]["outcome"], "deployed_unverified", job)
+        self.assertIn("custom_labels", job["result"]["output"])
 
     def test_refused_create_reports_nothing_created(self):
         self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = lc.provision.ApiError(403)
@@ -246,6 +329,21 @@ class CloneTests(Base):
         self.assertIn(("PATCH", f"/applications/{NEW}/scheduled-tasks/task0000000000000000000a"), self.api.writes())
         clone_body = next(b for m, p, b in self.api.calls if p.endswith("/clone"))
         self.assertFalse(clone_body["clone_volumes"])
+
+    def test_copied_or_old_secret_is_no_proof_of_replacement(self):
+        self.apps[NEW] = observed(NEW, [env_row("DATABASE_URL", hidden=True)], ["https://staging.example.invalid"], "running:healthy")
+        self.store_secret(NEW, "DATABASE_URL", int(time.time()) - 3600)  # stored before this job
+        with patch.object(lc, "SECRET_WAIT", 0):
+            job = self.approve(self.clone(secret_keys=["DATABASE_URL"]))
+        self.assertEqual(job["result"]["outcome"], "awaiting_secrets_timeout", job)
+        self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+    def test_clone_verifies_placement_and_tasks(self):
+        self.apps[NEW] = observed(NEW, [], ["https://staging.example.invalid"], "running:healthy")
+        self.apps[NEW]["destination_uuid"] = "otherdest000000000000000"
+        job = self.approve(self.clone())
+        self.assertEqual(job["result"]["outcome"], "created_unverified", job)
+        self.assertIn("placement", job["result"]["output"])
 
     def test_clone_needs_domains_and_refuses_own_app_and_shared_domain(self):
         with self.assertRaises(ValueError):
@@ -273,6 +371,20 @@ class DeleteTests(Base):
         self.assertIn("delete_backups=false", path)
         self.assertIn("docker_cleanup=false", path)
         self.assertIn("delete_configurations=true", path)
+
+    def test_delete_checks_containers_routing_and_kept_volumes(self):
+        job = self.approve(lc.prepare_delete(APP, False, False, True, True, False))
+        checks = job["result"]["verification"]["checks"]
+        self.assertEqual(checks, {"api_gone": True, "containers_gone": True, "routing_gone": True,
+                                  "volumes_as_agreed": True, "local_backups_kept": True})
+
+    def test_kept_volume_that_disappears_is_not_verified(self):
+        real = self.mark_deleted
+        self.api.routes[("DELETE", r"/applications/" + APP + r"\?.*")] = lambda body: (self.volumes.clear(), real(body))[1]
+        with patch.object(lc, "DELETE_WAIT", 0):
+            job = self.approve(lc.prepare_delete(APP, False, False, True, True, False))
+        self.assertEqual(job["result"]["outcome"], "delete_unconfirmed", job)
+        self.assertIn("volumes_as_agreed", job["result"]["output"])
 
     def test_data_delete_needs_verified_backup(self):
         with self.assertRaises(ValueError):
