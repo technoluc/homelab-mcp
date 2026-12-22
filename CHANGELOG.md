@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.2
+
+Fixes from the v0.17.1 live acceptance (2026-12-21). No tool name, schema, description, risk class or approval route changed; no extra cards.
+
+- Deployment verification read Coolify's status and the domains once. The first reading could still be the previous container (`exited:unhealthy`) or HTTPS before the new certificate, so working apps ended `deployed_unhealthy`. The job now reads both again every 5 seconds until verified or 5 minutes, then judges the last reading (`verify_attempts` in the result). A lasting failure is still reported as such.
+- A `description` with characters Coolify 4.7.13 refuses (for example `;`) is refused before the card instead of costing a card with HTTP 422; names need at least 3 characters like in Coolify. A 422 from Coolify now says that a field value was rejected.
+- The clone card names the target environment instead of only its uuid.
+
 ## 0.17.1
 
 Independent review fixes for the Coolify application lifecycle. No tool name, schema, description, risk class or approval route changed; no extra cards.

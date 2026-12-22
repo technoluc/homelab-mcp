@@ -322,6 +322,30 @@ class ProvisionTests(Base):
             self.assertEqual(r.get("redirect_host"), kept)
             self.assertNotIn("redirect_auth_path", r)
 
+    def test_stale_status_and_late_certificate_are_read_again(self):
+        """0.17.2 live finding: the first reading after a deployment can be the old container and HTTPS without a certificate."""
+        statuses = iter(["exited:unhealthy", "running:unhealthy", "running:healthy"])
+        probes = iter(["unverified", "unhealthy", "unverified", "ok"])
+        last = {}
+
+        def observe(uuid, want=None):
+            last["status"] = next(statuses, last.get("status"))
+            return {**self.observe(APP), "status": last["status"]}
+
+        with patch.object(cac, "observe", observe), \
+                patch.object(lc, "probe_domains", lambda host, hosts: {h: next(probes, "ok") for h in hosts}):
+            details = {}
+            code, outcome, text = lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])
+        self.assertEqual((code, outcome), (0, "deployed_verified"), text)
+        self.assertEqual(details["verify_attempts"], 4)
+
+    def test_lasting_failure_is_still_reported_after_the_wait(self):
+        self.apps[NEW] = observed(NEW, [], ["https://site.example.invalid"], "running:unhealthy")
+        with patch.object(lc, "VERIFY_WAIT", 15):
+            details = {}
+            self.assertEqual(lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])[1], "deployed_unhealthy")
+        self.assertEqual(details["verify_attempts"], 3)
+
     def test_unknown_health_without_domains_is_not_verified(self):
         self.apps[NEW] = observed(NEW, [], [], "running:unknown")
         self.assertEqual(lc.verify_runtime({}, NEW, "paas-1", [])[1], "deployed_unverified")
@@ -344,6 +368,22 @@ class ProvisionTests(Base):
         job = self.approve(self.provision(settings={"custom_labels": "dHJhZWZpaw=="}))
         self.assertEqual(job["result"]["outcome"], "deployed_unverified", job)
         self.assertIn("custom_labels", job["result"]["output"])
+
+    def test_coolify_text_rules_are_checked_before_the_card(self):
+        """0.17.2 live finding: Coolify 4.7.13 refuses ';' in a description with HTTP 422 after the card."""
+        for bad in ("deploy; test", "x" * 256, "<b>", "a#b"):
+            with self.subTest(description=bad), self.assertRaises(ValueError):
+                self.provision(settings={"description": bad})
+        card = self.provision(settings={"description": "Testapp (tijdelijk) voor Ĺuc's acceptatie, v0.17 & co!"})
+        self.assertIn("id", card)
+        with self.assertRaises(ValueError):
+            self.provision(name="ab")
+
+    def test_validation_refusal_is_explained(self):
+        self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = lc.provision.ApiError(422)
+        job = self.approve(self.provision())
+        self.assertEqual(job["result"]["outcome"], "create_refused")
+        self.assertIn("rejected a field value", job["result"]["output"])
 
     def test_refused_create_reports_nothing_created(self):
         self.api.routes[("POST", r"/applications/(public|private-github-app|private-deploy-key)")] = lc.provision.ApiError(403)
@@ -412,6 +452,10 @@ class CloneTests(Base):
                 self.assertEqual(job["result"]["outcome"], "blocked_scope_changed", job)
                 self.assertEqual(self.api.writes(), [])
                 self.api.routes, self.apps, self.tasks = routes, apps, tasks
+
+    def test_clone_card_names_the_target_environment(self):
+        card = self.clone(environment_uuid=TARGET["environment_uuid"])
+        self.assertIn("Verplaatsen naar omgeving: production", card["script"])
 
     def test_saved_domain_mismatch_blocks_deploy(self):
         self.apps[NEW] = observed(NEW, [], ["https://web.example.invalid"])
