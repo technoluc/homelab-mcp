@@ -140,6 +140,8 @@ ADDITIONS_ALLOWED = {
     "approval_path:coolify_app_provision": "card: new application, deployment and possible public exposure (one card per bounded workflow)",
     "approval_path:coolify_app_clone": "card: new application with copied secrets, deployment and possible public exposure",
     "approval_path:coolify_app_delete": "card: destructive delete, always its own card",
+    "approval_path:dns_record_status": "direct: DNS lookup and Coolify zone names, no token value",
+    "approval_path:coolify_app_dns_create": "card: new public DNS record; existing records never changed",
 }
 
 

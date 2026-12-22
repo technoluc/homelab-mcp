@@ -109,6 +109,8 @@ ADDITIONS_ALLOWED = {
     "tool:coolify_app_provision": "v0.17: one card for create, configure, owner secret entry, deploy and verify of a Git application",
     "tool:coolify_app_clone": "v0.17: one card for clone, adjust, deploy and verify; secrets copied inside Coolify",
     "tool:coolify_app_delete": "v0.17: separate card for a controlled delete; data and backups kept by default",
+    "tool:dns_record_status": "v0.18: read-only own/wildcard/none answer for one allowlisted hostname from the authoritative nameservers",
+    "tool:coolify_app_dns_create": "v0.18: one card for one new DNS record of a saved application domain; never changes existing records",
     "param:coolify_app_configure.settings": "v0.17: optional settings (default none = unchanged behaviour) for any Coolify application field behind the same card",
     "param:job_progress.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",
     "param:job_wait.detail": "v0.15 E3: optional detail='full'|'compact' (default full = unchanged result); compact drops only repeated or bookkeeping fields",

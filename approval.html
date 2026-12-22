@@ -389,6 +389,7 @@ function reviewPresentation(a){
         provision_deploy:['Coolify-applicatie aanmaken en deployen','Maakt, configureert, deployt en verifieert één nieuwe applicatie met één goedkeuring.'],
         clone:['Coolify-applicatie klonen','Kloont de applicatie met haar instellingen en geheimen (binnen Coolify) en past haar aan. Er wordt niets gedeployed.'],
         clone_deploy:['Coolify-applicatie klonen en deployen','Kloont, past aan, deployt en verifieert de kloon met één goedkeuring.'],
+        dns_record:['DNS-record aanmaken','Maakt precies één nieuw DNS-record voor een domein van deze applicatie. Bestaande records en wildcards blijven ongewijzigd.'],
         delete:['Coolify-applicatie verwijderen','Verwijdert de applicatie definitief. Persistente data en back-ups blijven bewaard.'],
         delete_data:['Coolify-applicatie en data verwijderen','Verwijdert de applicatie definitief, inclusief de gekozen data. Alleen terug te halen uit de genoemde back-up.']
       };
@@ -622,6 +623,7 @@ const riskLabels={
   'onderbreking / Proxmox-gast':'Verstorend – Proxmox-gast afsluiten of herstarten',
   'hoog / Proxmox-gast hard stoppen':'Hoog – Proxmox-gast hard stoppen (risico op gegevensverlies)',
   'change / Coolify application provisioning':'Wijziging – Coolify-applicatie aanmaken',
+  'change / create public DNS record':'Wijziging – publiek DNS-record aanmaken',
   'disruptive / Coolify application provisioning and deployment':'Verstorend – Coolify-applicatie aanmaken en deployen',
   'destructive / delete Coolify application':'Hoog – Coolify-applicatie verwijderen (data blijft bewaard)',
   'high / delete Coolify application and its data':'Hoog – Coolify-applicatie en haar data verwijderen',
