@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1
+
+- `coolify_app_dns_create` can now end `created_verified` for a record behind the Cloudflare proxy. The job compares the page the public domain serves with the page the application's own server serves (same redirect, body or title), because an answer from the proxy alone does not show which server is behind it. Before, every proxied record ended `created_app_unverified`.
+
 ## 0.18.0
 
 DNS for Coolify application domains (owner request 2026-12-22). Uses the Cloudflare DNS integration built into Coolify 4.7; this server gets no Cloudflare DNS token and no new setting.

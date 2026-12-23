@@ -388,6 +388,37 @@ def http_probe(host,target,port,scheme="https",path="/"):
     r=probe(host,target,port,"http",scheme,path)
     return outcome(r,http_health(r))
 
+# The page the public address serves against the page this server's own proxy serves. Only equality leaves the host.
+SAME_PAGE = r'''
+import http.client,ipaddress,json,re,socket,ssl,sys
+target=sys.argv[1]
+def page(addr,context):
+    with socket.create_connection((addr,443),timeout=5) as raw:
+        with context.wrap_socket(raw,server_hostname=target) as tls:
+            tls.sendall(("GET / HTTP/1.1\r\nHost: "+target+"\r\nConnection: close\r\n\r\n").encode("ascii"))
+            response=http.client.HTTPResponse(tls);response.begin()
+            body=response.read(262144)
+    title=re.search(rb"<title[^>]*>(.*?)</title>",body,re.S|re.I)
+    return response.status,response.getheader("Location"),body.strip(),title.group(1).strip() if title else b""
+same=False
+try:
+    addr=socket.getaddrinfo(target,443,socket.AF_INET,socket.SOCK_STREAM)[0][4][0]
+    if ipaddress.ip_address(addr).is_global:
+        local=ssl.create_default_context();local.check_hostname=False;local.verify_mode=ssl.CERT_NONE  # loopback only
+        a,b=page(addr,ssl.create_default_context()),page("127.0.0.1",local)
+        same=a[:2]==b[:2] and any(x and x==y for x,y in zip(a[1:],b[1:]))
+except (OSError,ValueError,http.client.HTTPException):
+    pass
+print(json.dumps(same))
+'''
+
+def same_page(host,target):
+    """True when the public HTTPS address serves the same page (redirect, body or title) as this host's own proxy."""
+    checked_host(host)
+    target,_,_=validate_target(target,443)
+    r=run(host,["python3","-I","-c",SAME_PAGE,target],timeout=30)
+    return status_of(r)=="ok" and r["output"].strip()=="true"
+
 def tls_check(host,target,port=443):
     r=probe(host,target,port,"tls","https")
     days=r.get("days_remaining")

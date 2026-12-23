@@ -251,6 +251,7 @@ def routed_to_app(host, hostname, app_uuid):
 
 def execute(p, details, result, update):
     import coolify_app_lifecycle as lc
+    import diagnostics
     r, uuid = p["record"], p["app"]["uuid"]
     details["record"] = r
     try:
@@ -288,16 +289,20 @@ def execute(p, details, result, update):
         # A proxied record shows the proxy's addresses, so only its existence can be checked in DNS.
         dns_ok = seen["status"] == "own" and (r["proxied"] or seen["addresses"] == [r["address"]] or r["type"] == "AAAA")
         http = lc.probe_domains(p["host"], [r["hostname"]], {r["address"]})[r["hostname"]] if dns_ok else "unverified"
+        shown = http in ("ok", "auth_redirect", "auth_required")
+        if shown and r["proxied"]:  # the edge can still answer from the old wildcard: compare with this server's own answer
+            details["same_page"] = shown = diagnostics.same_page(p["host"], r["hostname"])
         details.update(dns=seen["status"], answers=seen["addresses"], http=http)
-        if dns_ok and http in ("ok", "auth_redirect", "auth_required") or time.monotonic() >= deadline:
+        if shown or time.monotonic() >= deadline:
             break
         time.sleep(10)
     details["routed_to_app"] = routed_to_app(p["host"], r["hostname"], uuid)
     target = r["hostname"] + " " + r["type"] + " " + r["address"]
     if not dns_ok:
         return result(1, "Record created, but the zone does not show it yet: " + target + ". Check dns_record_status.", "created_unverified")
-    if r["proxied"] or r["type"] == "AAAA" or http not in ("ok", "auth_redirect", "auth_required") or not details["routed_to_app"]:
+    if not shown or r["type"] == "AAAA" or not details["routed_to_app"]:
         return result(1, "Record exists: " + target + ". Not proven that the domain shows this application (HTTP " + http
+                      + (", same page as this server: " + ("yes" if shown else "no") if r["proxied"] else "")
                       + ", proxy route " + ("found" if details["routed_to_app"] else "not found") + ").", "created_app_unverified")
-    return result(0, "Record verified: " + target + ". The domain connects to this server and its proxy routes it to "
-                  + p["app"]["name"] + " (HTTP " + http + ").", "created_verified")
+    return result(0, "Record verified: " + target + (". Cloudflare serves the same page as this server" if r["proxied"] else ". The domain connects to this server")
+                  + " and its proxy routes it to " + p["app"]["name"] + " (HTTP " + http + ").", "created_verified")

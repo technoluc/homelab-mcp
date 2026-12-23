@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -10,6 +12,33 @@ def result(output="", code=0, truncated=False):
     return {"exit_code":code,"output":output,"truncated":truncated}
 
 class DiagnosticTests(unittest.TestCase):
+    def test_same_page_compares_public_and_own_answer(self):
+        def answer(status, body, extra=""):
+            return f"HTTP/1.1 {status} X\r\nConnection: close\r\n{extra}\r\n{body}".encode()
+        def compare(public, own, address="8.8.8.8"):
+            class Conn:
+                def __init__(self, data): self.data = data
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def sendall(self, data): pass
+                def makefile(self, *a, **k): return io.BytesIO(self.data)
+            out = io.StringIO()
+            with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", (address, 443))]), \
+                    patch("socket.create_connection", lambda a, timeout: Conn(own if a[0] == "127.0.0.1" else public)), \
+                    patch("ssl.SSLContext.wrap_socket", lambda self, raw, server_hostname: raw), \
+                    patch("sys.argv", ["-c", "app.example.org"]), contextlib.redirect_stdout(out):
+                exec(d.SAME_PAGE, {})
+            return json.loads(out.getvalue())
+        app = answer(200, "<title>App</title>nonce-1")
+        login = "Location: https://auth.example.org/?rd=app\r\n"
+        for want, public, own in ((True, app, answer(200, "<title>App</title>nonce-2")), (False, answer(200, "<title>Default Site</title>"), app),
+                                  (False, answer(502, "<title>App</title>"), app), (False, answer(200, ""), answer(200, "")),
+                                  (True, answer(302, "", login), answer(302, "", login)), (False, answer(302, "", login), answer(302, ""))):
+            with self.subTest(public=public, own=own): self.assertIs(compare(public, own), want)
+        self.assertIs(compare(app, app, "192.0.2.1"), False)
+        for r, want in ((result("true\n"), True), (result("false\n"), False), (result("true\n", 1), False)):
+            with patch.object(d, "run", return_value=r): self.assertIs(d.same_page(HOST, "app.example.org"), want)
+
     def test_name_and_target_injection(self):
         for name in ("--help","a;id","a b","$(id)","a\nb"):
             with self.assertRaises(ValueError): d.checked_name(name)
