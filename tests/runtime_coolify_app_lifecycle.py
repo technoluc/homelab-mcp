@@ -71,6 +71,7 @@ class Base(unittest.TestCase):
         self.enterContext(patch.object(core, "DATA", Path(folder.name)))
         self.enterContext(patch.dict(os.environ, {"PUBLIC_URL": "https://mcp.example.invalid"}))
         self.api = FakeApi()
+        self.proxied = False
         self.zones, self.automatic, self.records, self.default_address = True, False, [], HERE
         self.api.routes = {
             ("GET", r"/github-apps"): [{"id": 3, "uuid": GH, "name": "lab-gh", "organization": "example",
@@ -80,7 +81,7 @@ class Base(unittest.TestCase):
             ("GET", r"/github-apps/3/repositories/example/site/branches"): {"branches": [{"name": "main"}, {"name": "dev"}]},
             ("GET", r"/dns/zones"): lambda body: [{"zone": "example.invalid", "account_name": "a", "integration_token_uuid": DNSTOKEN,
                                                     "integration_token_name": "dns", "managed_records_count": 0}] if self.zones else [],
-            ("GET", r"/security/integration-tokens"): lambda body: [{"uuid": DNSTOKEN, "automatic_dns": self.automatic, "proxied_dns": False}],
+            ("GET", r"/security/integration-tokens"): lambda body: [{"uuid": DNSTOKEN, "automatic_dns": self.automatic, "proxied_dns": self.proxied}],
             ("GET", r"/applications/[a-z0-9]+/dns"): lambda body: self.dns_status(),
             ("GET", r"/security/keys"): [{"uuid": "key00000000000000000000a", "name": "deploy", "private_key": "-----BEGIN never",
                                           "fingerprint": "SHA256:abc", "is_git_related": True}],
@@ -131,7 +132,7 @@ class Base(unittest.TestCase):
 
     def dns_status(self):
         provider = {"integration_token_uuid": DNSTOKEN, "integration_token_name": "dns", "zone": "example.invalid",
-                    "automatic_dns": self.automatic, "proxied_dns": False}
+                    "automatic_dns": self.automatic, "proxied_dns": self.proxied}
         return {"default_address": self.default_address, "public_addresses": [HERE], "hostnames": [
             {"hostname": "web.example.invalid", "providers": [provider] if self.zones else [], "records": list(self.records)}]}
 
@@ -560,6 +561,22 @@ class DnsTests(Base):
     def test_http_200_without_a_route_to_the_app_is_not_verified(self):
         with patch.object(coolify_dns, "routed_to_app", lambda *a: False):
             self.assertEqual(self.approve(lc.prepare_dns(APP, self.HOST))["result"]["outcome"], "created_app_unverified")
+
+    def test_proxied_record_needs_the_same_page_as_this_server(self):
+        import diagnostics
+        self.proxied = True
+        def create(body):
+            self.create_record(body)
+            self.dns[self.HOST] = {"status": "own", "addresses": [ELSEWHERE]}
+            return {"record": self.records[0]}
+        self.api.routes[("POST", r"/applications/" + APP + "/dns")] = create
+        for same, outcome in ((True, "created_verified"), (False, "created_app_unverified")):
+            with self.subTest(same=same), patch.object(diagnostics, "same_page", lambda *a: same):
+                self.dns.clear()
+                self.records = []
+                card = lc.prepare_dns(APP, self.HOST)
+                self.assertIn("Proxystatus: proxied (oranje wolk)", card["script"])
+                self.assertEqual(self.approve(card)["result"]["outcome"], outcome)
 
     def test_provision_and_clone_cards_warn(self):
         self.assertIn("LET OP DNS site.example.invalid: geen eigen record, alleen de wildcard", self.provision()["script"])
