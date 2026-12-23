@@ -19,6 +19,7 @@ import coolify_ops as cf
 import coolify_deployments as deployments
 import coolify_provision as provision
 import coolify_app_config as cac
+import coolify_dns
 
 
 KIND = "coolify_app_lifecycle"
@@ -362,6 +363,14 @@ def name_free(name):
         raise ValueError("An application with this name already exists; choose another name")
 
 
+def planned_dns(server_uuid, hosts):
+    """DNS facts for the card; any application on the server tells which public addresses Coolify uses for it."""
+    if not hosts:
+        return []
+    app = next((r["uuid"] for r in deployments.list_application_inventory() if r.get("server_uuid") == server_uuid), None)
+    return coolify_dns.planned(hosts, coolify_dns.server_addresses(app) if app else set())
+
+
 def flags(settings):
     return sorted(k for k in settings if k in SECURITY_FIELDS)
 
@@ -415,7 +424,7 @@ def make_provision(host, name, source, repository, branch, build_pack, ports_exp
     return {"operation": "provision", "host": host, "target": t, "name": name, "source": src, "branch": branch,
             "build_pack": build_pack, "ports_exposes": ports_exposes, "domains": domains, "domain_hosts": hosts,
             "settings": settings, "security_fields": flags(settings), "env": env, "secret_keys": secret_keys,
-            "deploy": deploy, "timeout": timeout}
+            "deploy": deploy, "timeout": timeout, "dns": planned_dns(t["server_uuid"], hosts)}
 
 
 def make_clone(app_uuid, name, domains, host, destination_uuid, environment_uuid, settings, env, secret_keys,
@@ -474,7 +483,8 @@ def make_clone(app_uuid, name, domains, host, destination_uuid, environment_uuid
             "settings": settings, "security_fields": flags(settings), "env": env, "secret_keys": secret_keys,
             "clone_volumes": clone_volumes, "volumes": vols, "scheduled_tasks": tasks,
             "keep_scheduled_tasks": keep_scheduled_tasks, "auto_deploy": auto_deploy, "shared_data_keys": data,
-            "copied_secret_count": sum(1 for e in s["env"] if e["value_hidden"]), "deploy": deploy, "timeout": timeout}
+            "copied_secret_count": sum(1 for e in s["env"] if e["value_hidden"]), "deploy": deploy, "timeout": timeout,
+            "dns": planned_dns(t["server_uuid"], hosts)}
 
 
 def destination(host, destination_uuid=None):
@@ -562,7 +572,7 @@ def checked(envelope):
 
 
 def subject(p):
-    return p["app"]["uuid"] if p["operation"] == "delete" else "name:" + p["name"]
+    return p["app"]["uuid"] if "app" in p else "name:" + p["name"]
 
 
 def store(plan):
@@ -614,6 +624,7 @@ def review(action_id, envelope):
             lines.append("Auto-deploy bij push: " + ("aan" if p["auto_deploy"] else "uit")
                          + (" (zelfde branch als origineel)" if p["branch"] == a["git_branch"] else ""))
         lines.append("Domeinen: " + (", ".join(p["domains"] + compose_domains(p["settings"])) or "(geen)"))
+        lines += coolify_dns.planned_lines(p.get("dns", []))
         for k, v in p["settings"].items():
             security = k in SECURITY_FIELDS
             lines.append(f"  {k}: {shown(v, 4000 if security else 200)}" + ("  [beveiligingsrelevant]" if security else ""))
@@ -627,6 +638,8 @@ def review(action_id, envelope):
         if p["security_fields"]:
             impact += " Bevat beveiligingsrelevante velden: " + ", ".join(p["security_fields"]) + "."
         title = ("Coolify-app klonen: " if op == "clone" else "Coolify-app aanmaken: ") + p["name"]
+    elif op == coolify_dns.OPERATION:
+        lines, impact, title = coolify_dns.card(p)
     else:
         a, o = p["app"], p["options"]
         lines += [f"Applicatie: {a['name']} ({a['uuid']}) · {a['build_pack']} · {a['status']}",
@@ -650,7 +663,7 @@ def review(action_id, envelope):
 def operation_label(p):
     if p["operation"] == "delete":
         return "delete_data" if p["options"]["delete_volumes"] or p["options"]["delete_backups"] else "delete"
-    return p["operation"] + ("_deploy" if p["deploy"] else "")
+    return p["operation"] + ("_deploy" if p.get("deploy") else "")
 
 
 def risk(operation):
@@ -658,6 +671,7 @@ def risk(operation):
             "clone": "change / Coolify application provisioning",
             "provision_deploy": "disruptive / Coolify application provisioning and deployment",
             "clone_deploy": "disruptive / Coolify application provisioning and deployment",
+            "dns_record": "change / create public DNS record",
             "delete": "destructive / delete Coolify application",
             "delete_data": "high / delete Coolify application and its data"}.get(operation)
 
@@ -672,6 +686,10 @@ def prepare_clone(*args):
 
 def prepare_delete(*args):
     return store(make_delete(*args))
+
+
+def prepare_dns(app_uuid, hostname):
+    return store(coolify_dns.make(app_uuid, hostname))
 
 
 # ---------- execution ----------
@@ -741,12 +759,14 @@ def reach(probe, auth=frozenset()):
             "degraded": "responds", "unhealthy": "unhealthy"}.get(health, "unverified")
 
 
-def probe_domains(host, hosts):
+def probe_domains(host, hosts, addresses=frozenset()):
+    """addresses: the server's public addresses. An answer from elsewhere (a wildcard) says nothing about the application."""
     import diagnostics
     auth, out = auth_hosts(), {}
     for h in hosts:
         try:
-            out[h] = reach(diagnostics.http_probe(host, h, 443), auth)
+            probe = diagnostics.http_probe(host, h, 443)
+            out[h] = coolify_dns.misrouted(h, probe, addresses) or reach(probe, auth)
         except (ValueError, RuntimeError):
             out[h] = "unverified"
     return out
@@ -758,6 +778,7 @@ def verify_runtime(details, uuid, host, hosts, unreadable=()):
     An expected authentication redirect or prompt is never a failure."""
     # Coolify can still report the container of the previous deployment, and the TLS certificate for a new
     # domain may arrive later: read both again until verified or VERIFY_WAIT, then judge the last reading.
+    addresses = coolify_dns.server_addresses(uuid) if hosts else set()
     for attempt in range(max(1, VERIFY_WAIT // 5)):
         if attempt:
             time.sleep(5)
@@ -765,7 +786,7 @@ def verify_runtime(details, uuid, host, hosts, unreadable=()):
             status = str(cac.observe(uuid)["status"])
         except (ValueError, RuntimeError):
             status = "unknown"
-        http = probe_domains(host, hosts)
+        http = probe_domains(host, hosts, addresses)
         container = ("healthy" if status == "running:healthy" else "unhealthy" if "unhealthy" in status or (status != "unknown" and not status.startswith("running"))
                      else "unknown" if status == "unknown" else "running_no_health_check")
         application = ("verified_internal_health_check" if container == "healthy" else
@@ -781,7 +802,7 @@ def verify_runtime(details, uuid, host, hosts, unreadable=()):
     if container == "unhealthy" or "unhealthy" in http.values():
         return 1, "deployed_unhealthy", text + ". Read coolify_deployment_logs."
     gaps = [f"{h}: {c}" for h, c in http.items() if c not in ("ok", "auth_redirect", "auth_required")]
-    if container == "unknown" or "unverified" in http.values() or unreadable or (application == "not_verified" and not http):
+    if container == "unknown" or {"unverified", "wildcard_dns", "stale_dns"} & set(http.values()) or unreadable or (application == "not_verified" and not http):
         if container == "unknown":
             gaps.append("container status not readable")
         if application == "not_verified" and not http:
@@ -868,13 +889,15 @@ def execute(action_id, envelope):
     p = checked(envelope)
     if p["operation"] == "delete":
         return execute_delete(action_id, p, envelope)
-    details = {"title": review(action_id, envelope)["title"], "operation": p["operation"], "name": p["name"],
+    details = {"title": review(action_id, envelope)["title"], "operation": p["operation"], "name": p["name"] if "name" in p else p["app"]["name"],
                "host": p["host"], "fingerprint": envelope["fingerprint"]}
 
     def result(code, message, outcome):
         return {"exit_code": code, "output": message, "outcome": outcome, "verification": details}
 
     core.job_update(action_id, "preflight", details)
+    if p["operation"] == coolify_dns.OPERATION:
+        return coolify_dns.execute(p, details, result, lambda stage, d: core.job_update(action_id, stage, d))
     started = int(time.time())
     try:
         name_free(p["name"])
@@ -884,7 +907,7 @@ def execute(action_id, envelope):
             fresh = make_clone(p["source_app"]["uuid"], p["name"], p["domains"], p["host"], p["target"]["destination_uuid"],
                                p["environment_uuid"], p["settings"], p["env"], p["secret_keys"], p["clone_volumes"],
                                p["keep_scheduled_tasks"], p["auto_deploy"], p["deploy"], p["timeout"])
-            changed = scope_changes(p, fresh)
+            changed = scope_changes(p, fresh, ignore=("dns",))
             if changed:
                 details["scope_changed"] = changed
                 return result(1, "Source application changed after review (" + ", ".join(changed) + "); nothing created.",

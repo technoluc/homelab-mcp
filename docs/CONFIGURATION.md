@@ -47,6 +47,15 @@ expected login, not a failure. The OIDC issuer host counts automatically; list t
 of any other provider (comma-separated) in `HOMELAB_AUTH_REDIRECT_HOSTS`. Redirects to
 an Authentik forward-auth path (`/outpost.goauthentik.io/`) or `/oauth2/` count on any host.
 
+DNS records for application domains (`coolify_app_dns_create`) use Coolify's own Cloudflare
+integration; nothing is configured here. Add a token in Coolify under Keys & Tokens >
+Integration Tokens with only Zone > Zone > Read and Zone > DNS > Edit, limited to the zones
+you want to allow: that token is the zone allowlist. Turn "Automatically configure DNS" off
+to keep every new record behind its own card; when it is on, Coolify creates records itself
+and the provision and clone cards say so. Do not reuse the certificate (DNS challenge) token
+of the proxy. `COOLIFY_API_TOKEN` must belong to a team admin or owner to read the zones.
+`dns_record_status` follows the diagnostics DNS allowlist and needs outbound DNS (port 53).
+
 Validate before deploying:
 
 ```

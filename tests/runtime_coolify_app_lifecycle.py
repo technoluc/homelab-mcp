@@ -11,10 +11,13 @@ from unittest.mock import patch
 import core
 import coolify_app_config as cac
 import coolify_app_lifecycle as lc
+import coolify_dns
 
 APP = "ybahownqb0cx5h3l8aphgslt"
 NEW = "newapp0000000000000000ab"
 GH = "ghapp00000000000000000ab"
+DNSTOKEN = "dnsint000000000000000000"
+HERE, ELSEWHERE = "192.0.2.10", "198.51.100.7"
 SERVER = cac.COOLIFY_SERVERS["paas-1"]
 TARGET = {"host": "paas-1", "server_uuid": SERVER, "server": "paas-1", "project_uuid": "proj0000000000000000000a",
           "project": "Lab", "environment_uuid": "envi0000000000000000000a", "environment": "production",
@@ -34,6 +37,9 @@ def observed(uuid, env=(), domains=(), status="exited", name="web"):
             "server_uuid": SERVER, "server": "paas-1", "domains": list(domains), "preview_count": 0,
             "destination_uuid": TARGET["destination_uuid"], "environment_uuid": TARGET["environment_uuid"],
             "env": list(env), "env_digest": "d" * 64, "other_digest": "o" * 64}
+
+
+REAL_PROBE_DOMAINS = lc.probe_domains
 
 
 class FakeApi:
@@ -65,12 +71,17 @@ class Base(unittest.TestCase):
         self.enterContext(patch.object(core, "DATA", Path(folder.name)))
         self.enterContext(patch.dict(os.environ, {"PUBLIC_URL": "https://mcp.example.invalid"}))
         self.api = FakeApi()
+        self.zones, self.automatic, self.records, self.default_address = True, False, [], HERE
         self.api.routes = {
             ("GET", r"/github-apps"): [{"id": 3, "uuid": GH, "name": "lab-gh", "organization": "example",
                                          "client_secret": "never-shown", "private_key_id": 9}],
             ("GET", r"/github-apps/3/repositories"): {"repositories": [{"full_name": "example/site", "private": True,
                                                                          "default_branch": "main"}]},
             ("GET", r"/github-apps/3/repositories/example/site/branches"): {"branches": [{"name": "main"}, {"name": "dev"}]},
+            ("GET", r"/dns/zones"): lambda body: [{"zone": "example.invalid", "account_name": "a", "integration_token_uuid": DNSTOKEN,
+                                                    "integration_token_name": "dns", "managed_records_count": 0}] if self.zones else [],
+            ("GET", r"/security/integration-tokens"): lambda body: [{"uuid": DNSTOKEN, "automatic_dns": self.automatic, "proxied_dns": False}],
+            ("GET", r"/applications/[a-z0-9]+/dns"): lambda body: self.dns_status(),
             ("GET", r"/security/keys"): [{"uuid": "key00000000000000000000a", "name": "deploy", "private_key": "-----BEGIN never",
                                           "fingerprint": "SHA256:abc", "is_git_related": True}],
             ("GET", r"/servers/.*/domains"): [{"ip": "192.0.2.10", "domains": ["https://taken.example.invalid"]}],
@@ -99,13 +110,16 @@ class Base(unittest.TestCase):
         self.enterContext(patch.object(lc.cf, "list_provision_targets", return_value=groups))
         self.enterContext(patch.object(lc.provision.cf, "list_provision_targets", return_value=groups))
         self.inventory = self.enterContext(patch.object(lc.deployments, "list_application_inventory",
-                                                        return_value=[{"name": "web", "uuid": APP}]))
+                                                        return_value=[{"name": "web", "uuid": APP, "server_uuid": SERVER}]))
         self.deploys = self.enterContext(patch.object(lc.deployments, "list_deployments",
                                                       return_value={"items": [{"deployment_state": "succeeded"}]}))
         self.status = self.enterContext(patch.object(lc.deployments, "deployment_status",
                                                      return_value={"deployment_state": "succeeded"}))
-        self.enterContext(patch.object(lc, "probe_domains", lambda host, hosts: {h: "ok" for h in hosts}))
+        self.enterContext(patch.object(lc, "probe_domains", lambda host, hosts, addresses=(): {h: "ok" for h in hosts}))
         self.enterContext(patch.object(lc.time, "sleep"))
+        self.dns = {}  # hostname -> observe() fields; default: a wildcard to another address
+        self.enterContext(patch.object(coolify_dns, "observe", lambda h: {
+            "hostname": h, "status": "wildcard", "zone": "example.invalid", "addresses": [ELSEWHERE], "cname": [], **self.dns.get(h, {})}))
         self.apps = {APP: observed(APP, [env_row("DATABASE_URL", hidden=True), env_row("TZ", "UTC")],
                                    ["https://web.example.invalid"], "running:healthy")}
         self.enterContext(patch.object(cac, "observe", self.observe))
@@ -114,6 +128,12 @@ class Base(unittest.TestCase):
                              "enabled": True, "command": "run-hidden-cmd"}]}
         self.volumes = ["%s-data" % APP]
         self.enterContext(patch.object(lc, "docker_names", self.docker_names))
+
+    def dns_status(self):
+        provider = {"integration_token_uuid": DNSTOKEN, "integration_token_name": "dns", "zone": "example.invalid",
+                    "automatic_dns": self.automatic, "proxied_dns": False}
+        return {"default_address": self.default_address, "public_addresses": [HERE], "hostnames": [
+            {"hostname": "web.example.invalid", "providers": [provider] if self.zones else [], "records": list(self.records)}]}
 
     def docker_names(self, host, what, uuid):
         if what == "containers":
@@ -285,7 +305,7 @@ class ProvisionTests(Base):
         for status, http, outcome, want_code in cases:
             with self.subTest(status=status, http=http):
                 self.apps[NEW] = observed(NEW, [], ["https://site.example.invalid"], status)
-                with patch.object(lc, "probe_domains", lambda host, hosts: {h: http for h in hosts}), patch.object(lc.time, "sleep", lambda s: None):
+                with patch.object(lc, "probe_domains", lambda host, hosts, addresses=(): {h: http for h in hosts}), patch.object(lc.time, "sleep", lambda s: None):
                     details = {}
                     code, got, text = lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])
                 self.assertEqual((got, code), (outcome, want_code), text)
@@ -333,7 +353,7 @@ class ProvisionTests(Base):
             return {**self.observe(APP), "status": last["status"]}
 
         with patch.object(cac, "observe", observe), \
-                patch.object(lc, "probe_domains", lambda host, hosts: {h: next(probes, "ok") for h in hosts}):
+                patch.object(lc, "probe_domains", lambda host, hosts, addresses=(): {h: next(probes, "ok") for h in hosts}):
             details = {}
             code, outcome, text = lc.verify_runtime(details, NEW, "paas-1", ["site.example.invalid"])
         self.assertEqual((code, outcome), (0, "deployed_verified"), text)
@@ -462,6 +482,129 @@ class CloneTests(Base):
         job = self.approve(self.clone())
         self.assertEqual(job["result"]["outcome"], "created_unverified")
         self.assertNotIn(("POST", f"/applications/{NEW}/start?force=false"), self.api.writes())
+
+
+class DnsTests(Base):
+    HOST = "web.example.invalid"
+
+    def setUp(self):
+        super().setUp()
+        self.api.routes[("POST", r"/applications/" + APP + "/dns")] = self.create_record
+        self.enterContext(patch.object(coolify_dns, "routed_to_app", lambda *a: True))
+        self.enterContext(patch.object(coolify_dns, "READBACK_WAIT", 0))
+        self.enterContext(patch.object(coolify_dns, "VERIFY_WAIT", 0))
+
+    def exists(self):
+        self.records = [{"uuid": "r", "hostname": self.HOST, "type": "A", "address": HERE, "owned": True}]
+        self.dns[self.HOST] = {"status": "own", "addresses": [HERE]}
+
+    def create_record(self, body):
+        self.exists()
+        return {"record": self.records[0]}
+
+    def test_new_record_over_a_wildcard_is_one_card(self):
+        card = lc.prepare_dns(APP, self.HOST)
+        self.assertEqual(self.api.writes(), [])
+        for line in ("Zone: example.invalid", "Naam: " + self.HOST, "Type: A", "Doel: " + HERE, "Proxystatus: DNS only", "alleen de wildcard"):
+            self.assertIn(line, card["script"])
+        self.assertEqual(core.risk_for(card), "change / create public DNS record")
+        job = self.approve(card)
+        self.assertEqual(job["result"]["outcome"], "created_verified", job)
+        self.assertEqual([c for c in self.api.calls if c[0] != "GET"], [("POST", f"/applications/{APP}/dns", {
+            "hostname": self.HOST, "integration_token_uuid": DNSTOKEN, "address": HERE})])
+
+    def test_refusals_create_no_card(self):
+        cases = {"already has its own record to": lambda: self.exists(),
+                 "Conflict": lambda: self.dns.update({self.HOST: {"status": "own", "addresses": [ELSEWHERE]}}),
+                 "could not be read": lambda: self.dns.update({self.HOST: {"status": "unknown"}}),
+                 "Zone refused": lambda: setattr(self, "zones", False),
+                 "no public address": lambda: (setattr(self, "zones", True), setattr(self, "default_address", None))}
+        for text, change in cases.items():
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, text):
+                change()
+                lc.prepare_dns(APP, self.HOST)
+        for name in ("other.example.invalid", "*.example.invalid", None):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                lc.prepare_dns(APP, name)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_conflict_and_refusal_at_execution_change_nothing(self):
+        for status, outcome in ((409, "conflict"), (400, "refused"), (403, "refused"), (423, "refused")):
+            with self.subTest(status=status):
+                self.api.routes[("POST", r"/applications/" + APP + "/dns")] = lc.provision.ApiError(status)
+                self.assertEqual(self.approve(lc.prepare_dns(APP, self.HOST))["result"]["outcome"], outcome)
+
+    def test_record_that_appears_after_the_card_blocks(self):
+        card = lc.prepare_dns(APP, self.HOST)
+        self.dns[self.HOST] = {"status": "own", "addresses": [ELSEWHERE]}
+        self.assertEqual(self.approve(card)["result"]["outcome"], "blocked_preflight")
+        self.assertEqual(self.api.writes(), [])
+
+    def test_timeout_reads_back_and_never_sends_again(self):
+        def landed(body):
+            self.exists()
+            raise lc.provision.ApiError()
+        for route, outcome in ((lc.provision.ApiError(), "outcome_unknown"), (landed, "created_verified")):
+            with self.subTest(outcome=outcome):
+                self.api.calls.clear()
+                self.api.routes[("POST", r"/applications/" + APP + "/dns")] = route
+                job = self.approve(lc.prepare_dns(APP, self.HOST))
+                self.assertEqual(job["result"]["outcome"], outcome, job)
+                self.assertEqual(len(self.api.writes()), 1)
+
+    def test_timeout_is_not_confirmed_by_a_wildcard_to_this_server(self):
+        self.dns[self.HOST] = {"addresses": [HERE]}
+        self.api.routes[("POST", r"/applications/" + APP + "/dns")] = lc.provision.ApiError()
+        self.assertEqual(self.approve(lc.prepare_dns(APP, self.HOST))["result"]["outcome"], "outcome_unknown")
+
+    def test_http_200_without_a_route_to_the_app_is_not_verified(self):
+        with patch.object(coolify_dns, "routed_to_app", lambda *a: False):
+            self.assertEqual(self.approve(lc.prepare_dns(APP, self.HOST))["result"]["outcome"], "created_app_unverified")
+
+    def test_provision_and_clone_cards_warn(self):
+        self.assertIn("LET OP DNS site.example.invalid: geen eigen record, alleen de wildcard", self.provision()["script"])
+        self.dns["staging.example.invalid"] = {"status": "none", "addresses": []}
+        self.automatic = True
+        self.assertIn("Coolify maakt zelf een record aan", self.clone()["script"])
+        self.dns["staging2.example.invalid"] = {"status": "own", "addresses": [HERE]}
+        script = self.clone(name="web-two", domains=["https://staging2.example.invalid"])["script"]
+        self.assertIn("DNS staging2.example.invalid: eigen record", script)
+        self.assertNotIn("LET OP DNS", script)
+
+    def test_wildcard_answer_never_verifies_a_deployment(self):
+        """Live finding 2026-12-22: another server answered HTTP 200 through a wildcard for a new app."""
+        import diagnostics
+        probe = {"health": "healthy", "connected_address": "8.8.8.8"}
+        with patch.object(diagnostics, "http_probe", lambda *a: probe):
+            for seen, addresses, want in (({}, {HERE}, "wildcard_dns"), ({"status": "own", "addresses": [HERE]}, {HERE}, "stale_dns"),
+                                          ({"status": "own"}, {HERE}, "ok"), ({}, set(), "ok"), ({}, {"8.8.8.8"}, "ok")):
+                with self.subTest(want=want, seen=seen, addresses=addresses):
+                    self.dns[self.HOST] = seen
+                    self.assertEqual(REAL_PROBE_DOMAINS("paas-1", [self.HOST], addresses), {self.HOST: want})
+        for http in ("wildcard_dns", "stale_dns"):
+            with patch.object(lc, "probe_domains", lambda host, hosts, addresses=(): {h: http for h in hosts}):
+                self.assertEqual(lc.verify_runtime({}, APP, "paas-1", [self.HOST])[:2], (1, "deployed_unverified"))
+
+
+class DnsObserveTests(unittest.TestCase):
+    """observe() against a small zone with wildcard semantics (RFC 4592)."""
+    def ask(self, name, servers):
+        zone = {"own.example.invalid": [ELSEWHERE], "text.example.invalid": []}
+        if name in zone:
+            return True, zone[name], []
+        if any(name.endswith("." + known) for known in zone) or name.endswith(".bare.invalid"):
+            return False, [], []
+        return True, [ELSEWHERE], []
+
+    def test_same_addresses_own_record_or_wildcard(self):
+        with patch.object(coolify_dns, "_nameservers", lambda h: ("example.invalid", ["192.0.2.53"])), \
+                patch.object(coolify_dns, "_ask", self.ask):
+            for name, want in (("own.example.invalid", "own"), ("new.example.invalid", "wildcard"), ("a.new.example.invalid", "wildcard"),
+                               ("text.example.invalid", "no_address"), ("x.bare.invalid", "none")):
+                with self.subTest(name=name):
+                    self.assertEqual(coolify_dns.observe(name)["status"], want)
+        with patch.object(coolify_dns, "_nameservers", side_effect=OSError):
+            self.assertEqual(coolify_dns.observe("own.example.invalid")["status"], "unknown")
 
 
 class DeleteTests(Base):

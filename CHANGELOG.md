@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.0
+
+DNS for Coolify application domains (owner request 2026-12-22). Uses the Cloudflare DNS integration built into Coolify 4.7; this server gets no Cloudflare DNS token and no new setting.
+
+- Cause: a new app with a new domain could end `deployed_verified` while the domain had no DNS record. A proxied wildcard sent visitors to another server, which answered HTTP 200.
+- New card-free read `dns_record_status`: asks the zone's authoritative nameservers whether a hostname has its own record or only a wildcard answer, also when both give the same proxy addresses, and which Coolify DNS zone manages it.
+- New `coolify_app_dns_create`: one card (zone, name, type, target, proxy status) for one new A or AAAA record of a saved application domain, pointing at that application's server. An existing record, identical or conflicting, is refused; nothing is ever changed or removed. After a timeout the job reads back and never sends the request again. `created_verified` needs the record in the zone, a connection to this server and a proxy route to this application.
+- `coolify_app_provision` and `coolify_app_clone` cards show the DNS state of every new domain and warn when it has no own record or only resolves through a wildcard, or when Coolify will create the record itself.
+- Deployment verification no longer accepts an answer from another server: a domain that only resolves through a wildcard elsewhere is `wildcard_dns` and an old cached answer `stale_dns`; both end `deployed_unverified`.
+
 ## 0.17.2
 
 Fixes from the v0.17.1 live acceptance (2026-12-21). No tool name, schema, description, risk class or approval route changed; no extra cards.

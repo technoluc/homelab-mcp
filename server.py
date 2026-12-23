@@ -12,6 +12,7 @@ import coolify_ops
 import coolify_provision
 import coolify_app_config
 import coolify_app_lifecycle
+import coolify_dns
 import batch_ops
 import core
 import coolify_deployments
@@ -854,6 +855,20 @@ def coolify_app_provision(host:str,name:str,source:str,repository:str,branch:str
 def coolify_app_clone(application_uuid:str,name:str,domains:list[str],host:str|None=None,destination_uuid:str|None=None,environment_uuid:str|None=None,settings:dict|None=None,env:dict[str,str]|None=None,secret_keys:list[str]|None=None,clone_volumes:bool=False,keep_scheduled_tasks:bool=False,auto_deploy:bool|None=None,deploy:bool=True,timeout:int=900)->ToolResult:
     """Prepare ONE approval card that clones a Coolify application, adjusts the clone and optionally deploys and verifies it. Coolify copies settings, env vars and secrets server-side (values never pass through the model), tags, scheduled tasks and volume definitions. domains is required: new HTTPS domains for the clone, or [] for none (Compose apps: [] plus settings.docker_compose_domains). The card lists env keys that point at data (the clone shares the source's database unless you override them via env or secret_keys; a key in secret_keys counts only after a new owner secret entry, never the copied value). Scheduled tasks are disabled on the clone unless keep_scheduled_tasks; auto-deploy defaults to off when source and clone build the same branch. clone_volumes=true copies volume data and stops the source while copying. host/destination_uuid pick another Coolify server, environment_uuid moves the clone to another environment, settings changes any Coolify field (e.g. git_branch). Refused for this MCP's own application. After approval call job_wait."""
     return card(coolify_app_lifecycle.prepare_clone(application_uuid,name,domains,host,destination_uuid,environment_uuid,settings,env,secret_keys,clone_volumes,keep_scheduled_tasks,auto_deploy,deploy,timeout))
+
+
+@mcp.tool(annotations=RO, meta=AUTH_META)
+@performance_ops.measured('tool')
+def dns_record_status(hostname:str)->dict:
+    """Read whether a hostname has its own DNS record or only resolves through a wildcard, from the zone's authoritative nameservers: status own, wildcard, no_address, none or unknown, plus addresses, zone and which Coolify DNS zone (no token value) manages it. Use it when a domain answers HTTP 200 but may not show the intended application. Hostname must be inside the administrator DNS allowlist. No approval needed."""
+    return coolify_dns.status(hostname)
+
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
+@performance_ops.measured('tool')
+def coolify_app_dns_create(application_uuid:str,hostname:str)->ToolResult:
+    """Prepare ONE approval card that creates one A (or AAAA) record for a saved domain of a Coolify application, through Coolify's own Cloudflare DNS token. The target is always the public address of the application's server; the card shows zone, name, type, target and proxy status. Refused when no DNS token in Coolify manages the zone, when the hostname already has its own record (identical or conflicting) or when DNS cannot be read; existing records and wildcards are never changed. After approval call job_wait. Outcomes: created_verified (zone shows the record, the domain connects to this server and its proxy routes it to this application), created_app_unverified, created_unverified, conflict, refused, outcome_unknown (read back after a timeout, never sent again). No deployment."""
+    return card(coolify_app_lifecycle.prepare_dns(application_uuid,hostname))
 
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True,'idempotentHint':False,'openWorldHint':True},meta=UI_META)
